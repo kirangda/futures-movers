@@ -86,7 +86,11 @@ def fib(df, look):
     up = ih > il
     lv = {r: (H - r * R) if up else (L + r * R) for r in (0.236, 0.382, 0.5, 0.618, 0.786)}
     ratio = (H - p) / R if up else (p - L) / R
-    return dict(up=up, ratio=ratio, high=H, low=L, levels=lv, t_hi=float(d.t[ih]), t_lo=float(d.t[il]))
+    # 0 = end of the leg, 1 = start of the leg; extensions project beyond the leg's end
+    full = {0.0: H if up else L, 1.0: L if up else H}
+    ext = {e: (L + e * R) if up else (H - e * R) for e in (1.272, 1.618)}
+    return dict(up=up, ratio=ratio, high=H, low=L, levels=lv, full=full, ext=ext, look=look,
+                t_hi=float(d.t[ih]), t_lo=float(d.t[il]))
 
 
 def no_stop_history(h1, d):
@@ -180,8 +184,10 @@ def analyse(src, sym, base, meta):
                dir="LONG" if d == 1 else "SHORT", score=round(sc, 1), conf=conf, notes=notes,
                trend=tr, rsi=R, cp={k: [n for n, _ in v] for k, v in CP.items()},
                ch={k: [n for n, _ in v] for k, v in CH.items()},
-               fibs={k: dict(up=f["up"], ratio=f["ratio"], high=f["high"], low=f["low"], t_hi=f["t_hi"], t_lo=f["t_lo"],
-                             levels={str(r): x for r, x in f["levels"].items()}) for k, f in F.items()},
+               fibs={k: dict(up=f["up"], ratio=f["ratio"], high=f["high"], low=f["low"], t_hi=f["t_hi"], t_lo=f["t_lo"], look=f["look"],
+                             levels={str(r): x for r, x in f["levels"].items()},
+                             full={str(r): x for r, x in f["full"].items()},
+                             ext={str(r): x for r, x in f["ext"].items()}) for k, f in F.items()},
                wait=best["px"], wait_lbl=f"{best['tf']} Fib {best['r']}", tp=best["px"] * (1 + d * TP),
                strategies=strategies, hist=hist,
                charts={tf: dict(c=V[tf].tail(n)[["t", "o", "h", "l", "c"]].values.tolist(),

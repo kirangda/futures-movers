@@ -54,7 +54,8 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
   <div class="verdict"><div><div class="vc" id="coin"></div><div class="vd" id="vd"></div></div>
    <div class="tabs" id="tabs"><button data-t="1h">1h</button><button data-t="4h" class="on">4h</button><button data-t="1d">1d</button></div></div>
   <div class="ohlc" id="ohlc"></div><div class="fig" style="margin-top:4px"><div id="lc"></div><svg id="sv" role="img" aria-label="Candlestick chart with Fibonacci levels and waiting order"></svg></div>
-  <div class="tg" id="tg"><button data-k="fib" class="on">Fib</button><button data-k="ema" class="on">EMA 20/50</button><button data-k="ord" class="on">Orders</button><button data-k="fit" class="r">Reset zoom</button></div>
+  <div class="tg" id="tg"><button data-k="fib" class="on">Fib</button><button data-k="mtf">Other TF Fibs</button><button data-k="ema" class="on">EMA 20/50</button><button data-k="ord" class="on">Orders</button><button data-k="fit" class="r">Reset zoom</button></div>
+  <p id="fibinfo" style="font-size:13px;color:var(--mute);margin:10px 0 0"></p>
   <div class="ticket" id="ticket"></div>
  </section>
  <aside>
@@ -96,7 +97,7 @@ function drawSvg(){
   const bg={w:'var(--wait)',w2:'var(--waitbg)',tp:'var(--up)',now:'currentColor'}[l.k];
   s+=bg?`<rect x="${W-pr+3}" y="${yy-8}" width="${pr-6}" height="16" rx="4" fill="${bg}"/><text x="${W-pr+8}" y="${yy+4}" font-size="11" font-weight="600" fill="${l.k==='w2'?'var(--wait)':l.k==='now'?'var(--card)':'#fff'}">${l.t}</text>`:`<text x="${W-pr+8}" y="${yy+4}" font-size="11" fill="currentColor" fill-opacity=".65">${l.t}</text>`}
  sv.innerHTML=`<g style="color:var(--ink)">${s}</g>`}
-const LW=window.LightweightCharts;const show_={fib:true,ema:true,ord:true};let chart=null,cs=null,e20s=null,e50s=null,pls=[],built='';
+const LW=window.LightweightCharts;const show_={fib:true,ema:true,ord:true,mtf:false};let chart=null,cs=null,e20s=null,e50s=null,pls=[],built='';
 const col=v=>{const p=document.createElement('span');p.style.color=`var(${v})`;document.body.appendChild(p);const c=getComputedStyle(p).color;p.remove();return c};
 function prec(x){return Math.min(8,Math.max(2,4-Math.floor(Math.log10(Math.abs(x)))))}
 function build(){
@@ -121,12 +122,28 @@ function draw(fit=true){
  cs.setData(c.map(k=>({time:k[0],open:k[1],high:k[2],low:k[3],close:k[4]})));
  e20s.setData(c.map((k,i)=>({time:k[0],value:ch.e20[i]})));e50s.setData(c.map((k,i)=>({time:k[0],value:ch.e50[i]})));
  pls.forEach(l=>cs.removePriceLine(l));pls=[];const add=o=>pls.push(cs.createPriceLine(o));const LS=LW.LineStyle,L=r.dir==='LONG';
- if(show_.fib)for(const [k,v] of Object.entries(r.fibs[tf].levels)){const g=k==='0.5'||k==='0.618';add({price:v,color:C.mute,lineWidth:1,lineStyle:g?LS.Dashed:LS.Dotted,axisLabelVisible:g,title:'Fib '+k})}
+ const F=r.fibs[tf];
+ if(show_.fib){
+  const all=[[F.full['0.0']??F.full['0'],'0',2],[F.levels['0.236'],'0.236',0],[F.levels['0.382'],'0.382',0],[F.levels['0.5'],'0.5',1],[F.levels['0.618'],'0.618',1],[F.levels['0.786'],'0.786',0],[F.full['1.0']??F.full['1'],'1',2]];
+  for(const [v,k,g] of all)add({price:v,color:g===1?C.ink:C.mute,lineWidth:g===1?1.5:1,lineStyle:g===2?LS.Solid:g===1?LS.Dashed:LS.Dotted,axisLabelVisible:true,title:`${tf} ${k}`});
+  for(const [k,v] of Object.entries(F.ext))add({price:v,color:C.up,lineWidth:1,lineStyle:LS.SparseDotted,axisLabelVisible:true,title:`${tf} ext ${k}`});
+ }
+ if(show_.mtf)for(const o of ['1h','4h','1d']){if(o===tf)continue;const G=r.fibs[o];for(const k of ['0.382','0.5','0.618'])add({price:G.levels[k],color:C.wait,lineWidth:1,lineStyle:LS.Dotted,axisLabelVisible:true,title:`${o} ${k}`})}
+ try{const ts=new Set(c.map(k=>k[0]));const mk=[];
+  if(show_.fib&&ts.has(F.t_hi))mk.push({time:F.t_hi,position:'aboveBar',color:C.ink,shape:'arrowDown',text:'Swing high'});
+  if(show_.fib&&ts.has(F.t_lo))mk.push({time:F.t_lo,position:'belowBar',color:C.ink,shape:'arrowUp',text:'Swing low'});
+  mk.sort((a,b)=>a.time-b.time);cs.setMarkers(mk)}catch(e){}
+ const span={'1h':'hours','4h':'4h candles','1d':'days'}[tf],days={'1h':F.look/24,'4h':F.look/6,'1d':F.look}[tf];
+ const dt=t=>new Date(t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:tf==='1d'?undefined:'2-digit',minute:tf==='1d'?undefined:'2-digit'});
+ document.getElementById('fibinfo').textContent=`${tf} Fib: ${F.up?'up-leg':'down-leg'} from swing ${F.up?'low':'high'} ${fx(F.up?F.low:F.high)} (${dt(F.up?F.t_lo:F.t_hi)}) to swing ${F.up?'high':'low'} ${fx(F.up?F.high:F.low)} (${dt(F.up?F.t_hi:F.t_lo)}), searched over the last ${F.look} ${span} (${Math.round(days)} days). Levels are measured back from the ${F.up?'high':'low'}: 0 = ${F.up?'high':'low'}, 1 = ${F.up?'low':'high'}; price now sits at ${F.ratio.toFixed(3)}.`;
  if(show_.ord){(r.strategies[1].orders||[]).slice(1).forEach((o,j)=>add({price:o.px,color:C.wait,lineWidth:1,lineStyle:LS.Dashed,axisLabelVisible:true,title:'Ladder '+(j+2)}));
   add({price:r.wait,color:C.wait,lineWidth:2,lineStyle:LS.Solid,axisLabelVisible:true,title:L?'Buy':'Sell'});
   add({price:r.tp,color:C.up,lineWidth:2,lineStyle:LS.Solid,axisLabelVisible:true,title:'TP +1%'});
   add({price:r.strategies[0].liq,color:C.dn,lineWidth:1,lineStyle:LS.LargeDashed,axisLabelVisible:true,title:'Liquidation'})}
- if(fit){const n=c.length,vis={'1h':96,'4h':90,'1d':90}[tf];chart.timeScale().setVisibleLogicalRange({from:Math.max(0,n-vis),to:n+3})}
+ cs.applyOptions({autoscaleInfoProvider:orig=>{const a=orig();if(!a||!show_.fib)return a;const ex=Object.values(F.ext);
+  a.priceRange.minValue=Math.min(a.priceRange.minValue,F.low,...(F.up?[]:ex));a.priceRange.maxValue=Math.max(a.priceRange.maxValue,F.high,...(F.up?ex:[]));return a}});
+ if(fit){const n=c.length,vis={'1h':96,'4h':90,'1d':90}[tf];const i0=c.findIndex(k=>k[0]>=Math.min(F.t_hi,F.t_lo));
+  const from=Math.max(0,Math.min(n-vis,i0>=0?i0-4:n-vis));chart.timeScale().setVisibleLogicalRange({from,to:n+3})}
  document.getElementById('ohlc').textContent=legend();
 }
 document.getElementById('tg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const k=b.dataset.k;
