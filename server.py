@@ -26,9 +26,9 @@ def do_scan():
     try:
         d = scanner3.clean(scanner3.run())
         d["tstr"] = datetime.datetime.fromtimestamp(d["ts"], TZ).strftime("%d %b, %H:%M")
-        first = STATE["data"] is None
         STATE["data"], STATE["err"] = d, None
-        push_new_entries(d, quiet=first)
+        try: push_new_entries(d)
+        except Exception as e: print("push_new_entries failed", e, flush=True)
     except Exception as e:
         STATE["err"] = f"{type(e).__name__}: {e}"
     finally:
@@ -36,33 +36,52 @@ def do_scan():
     return True
 
 
+SEEN_FILE = "/tmp/fm_seen.json"
+try: SEEN.update(json.load(open(SEEN_FILE)))
+except Exception: pass
+PUSHLOG = []      # last alerts sent, shown in the app
+
+
 def push(title, body, tags=""):
-    """Send a phone notification through ntfy and/or Telegram (whichever is configured)."""
+    """Send a phone notification through ntfy (JSON publish, so emoji/umlauts are safe) and/or Telegram."""
+    ok, info = None, []
     if NTFY_TOPIC:
         try:
-            requests.post(f"https://ntfy.sh/{NTFY_TOPIC}", data=body.encode("utf-8"), timeout=10,
-                          headers={"Title": title.encode("utf-8"), "Tags": tags, "Priority": "high", **({"Click": APP_URL} if APP_URL else {})})
-        except Exception as e: print("ntfy failed", e)
+            msg = {"topic": NTFY_TOPIC, "title": title, "message": body, "priority": 4,
+                   "tags": [t for t in tags.split(",") if t]}
+            if APP_URL: msg["click"] = APP_URL
+            r = requests.post("https://ntfy.sh/", json=msg, timeout=10)
+            ok = r.status_code == 200; info.append(f"ntfy {r.status_code}")
+        except Exception as e: ok = False; info.append(f"ntfy error {type(e).__name__}")
     if TG_TOKEN and TG_CHAT:
         try:
-            requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", timeout=10,
-                          json={"chat_id": TG_CHAT, "text": f"{title}\n{body}" + (f"\n{APP_URL}" if APP_URL else ""), "disable_web_page_preview": True})
-        except Exception as e: print("telegram failed", e)
+            r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", timeout=10,
+                              json={"chat_id": TG_CHAT, "text": f"{title}\n{body}" + (f"\n{APP_URL}" if APP_URL else ""), "disable_web_page_preview": True})
+            ok = (ok is not False) and r.status_code == 200; info.append(f"telegram {r.status_code}")
+        except Exception as e: ok = False; info.append(f"telegram error {type(e).__name__}")
+    PUSHLOG.insert(0, {"t": int(time.time()), "title": title, "ok": bool(ok), "info": ", ".join(info)}); del PUSHLOG[20:]
+    print("push:", title, info, flush=True)
+    return ok
 
 
-def push_new_entries(d, quiet=False):
+def push_new_entries(d):
+    """Alert once per entry signal. Keys include the signal's entry price, so a new signal always alerts;
+    the seen-list is saved to disk so a quick restart doesn't repeat alerts (and never swallows new ones)."""
+    changed = False
     for r in d.get("results", []):
         for z in r.get("setups") or []:
             if z.get("state") != "enter" or not z.get("entry"): continue
             key = f"{r['base']}|{z['name']}|{z['entry']:.8g}"
             if key in SEEN: continue
-            SEEN.add(key)
-            if quiet: continue
+            SEEN.add(key); changed = True
             side = z.get("side", r["dir"])
-            body = (f"{z['name']} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} (+1.2%) · close by {z.get('hold', 5)} days")
+            body = f"{z['name']} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} (+1.2%) · close by {z.get('hold', 5)} days"
             if z.get("warn"): body += "\n⚠ " + "\n⚠ ".join(z["warn"])
             push(f"{r['base']}: enter {side.lower()} now" + (" ⚠" if z.get("warn") else ""), body,
                  "warning" if z.get("warn") else ("chart_with_upwards_trend" if side == "LONG" else "chart_with_downwards_trend"))
+    if changed:
+        try: json.dump(sorted(SEEN)[-500:], open(SEEN_FILE, "w"))
+        except Exception: pass
 
 
 def keep_awake():
@@ -117,7 +136,7 @@ def scan():
 @app.get("/api/status")
 def status():
     d = STATE["data"]
-    return {"ts": d["ts"] if d else 0, "running": STATE["running"], "err": STATE["err"], "every": EVERY_MIN, "push": bool(NTFY_TOPIC or (TG_TOKEN and TG_CHAT))}
+    return {"ts": d["ts"] if d else 0, "running": STATE["running"], "err": STATE["err"], "every": EVERY_MIN, "push": bool(NTFY_TOPIC or (TG_TOKEN and TG_CHAT)), "pushlog": PUSHLOG[:5]}
 
 
 @app.get("/api/price")
@@ -139,8 +158,8 @@ def health(): return {"ok": True}
 @app.post("/api/test-notify")
 def test_notify():
     if not (NTFY_TOPIC or (TG_TOKEN and TG_CHAT)): return {"ok": False, "msg": "No NTFY_TOPIC or TELEGRAM_TOKEN/TELEGRAM_CHAT_ID set on the server."}
-    push("Futures movers: test", "Notifications are working. You'll get one when a coin turns to Enter now.", "white_check_mark")
-    return {"ok": True}
+    ok = push("Futures movers: test ✓", "Notifications are working. You'll get one when a coin turns to Enter now. Umlauts and emoji: ä ö ü ⚠", "white_check_mark")
+    return {"ok": bool(ok), "log": PUSHLOG[:1]}
 
 
 SW = """self.addEventListener('install',e=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
