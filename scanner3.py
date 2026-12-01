@@ -60,6 +60,11 @@ def universe(src):
     return top
 
 
+def live_price(src, sym):
+    with CLOCK: df = CACHE.get((src, sym, "1h"))
+    return float(df.c.iloc[-1]) if df is not None and len(df) else None
+
+
 def _fetch(src, sym, tf, pages=None):
     now = int(time.time())
     if src == "futures":
@@ -155,9 +160,11 @@ def fib_plays(V, F, d, price, trend1d):
             wrong = (price < lvl) if d == 1 else (price > lvl)
             touched = any((l[k] <= lvl) if d == 1 else (h[k] >= lvl) for k in range(3)) and (wrong or abs(price - lvl) / lvl < 0.015)
             if broken: row.update(state="broken")
-            elif rej(-1) or (rej(-2) and abs(price - c[-2]) / c[-2] < 0.004):
+            elif rej(-1):
                 e = c[-1] if rej(-1) else c[-2]; row.update(state="enter", entry=e, tp=e * (1 + d * TP))
-                if (price - e) / e * d >= TP * 0.7: row.update(state="missed")
+                mv = (price - e) / e * d
+                if mv >= 0.005: row.update(state="missed")
+                elif mv <= -0.01: row.update(state="touched")
             elif touched: row.update(state="touched")
             else: row.update(state="waiting", dist=(price - lvl) / price * d * 100)
             if trend1d != d: row["warn"].append("Daily trend does not agree with this side. In testing, trades with the daily trend were liquidated less than half as often.")
@@ -180,7 +187,9 @@ def trend_play(V, price, d4):
                r24=r24 * 100, r72=r72 * 100)
     if c[-1] > o[-1] and c[-2] < o[-2]:
         e = c[-1]; row.update(state="enter", entry=e, tp=e * (1 + TP))
-        if (price - e) / e >= TP * 0.7: row.update(state="missed")
+        mv = (price - e) / e
+        if mv >= 0.005: row.update(state="missed")
+        elif mv <= -0.01: row.update(state="touched", lvl=e)
     elif c[-1] < o[-1]:
         row.update(state="touched", lvl=c[-1])
     else:
@@ -212,8 +221,9 @@ def analyse(src, sym, base, meta):
     D = {tf: candles(src, sym, tf) for tf in ("1h", "4h", "1d")}
     if len(D["1h"]) < 300 or len(D["4h"]) < 60 or len(D["1d"]) < 30: return None
     v1h = D["1h"].iloc[-300:].reset_index(drop=True)
+    lp = live_price(src, sym)
     V = {"1h": v1h, "4h": D["4h"], "1d": D["1d"]}
-    price = v1h.c.iloc[-1]
+    price = lp or v1h.c.iloc[-1]
     tr = {tf: trend(V[tf]) for tf in V}
     F = {"1h": fib(V["1h"], 120), "4h": fib(V["4h"], 120), "1d": fib(V["1d"], 90)}
     CP = {tf: candle_patterns(V[tf]) for tf in V}
