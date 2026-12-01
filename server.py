@@ -44,6 +44,7 @@ PUSHLOG = []      # last alerts sent, shown in the app
 
 def push(title, body, tags=""):
     """Send a phone notification through ntfy (JSON publish, so emoji/umlauts are safe) and/or Telegram."""
+    if not (NTFY_TOPIC or (TG_TOKEN and TG_CHAT)): return None
     ok, info = None, []
     if NTFY_TOPIC:
         try:
