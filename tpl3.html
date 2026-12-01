@@ -97,8 +97,9 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 {
 const P=__DATA__,D=P.results;
 const ST={enter:'Enter now',touched:'At level · wait for close',waiting:'Waiting',missed:'Missed · already moved',broken:'Level broken'};
-for(const r of D){const p=r.primary;if(p&&p.side)r.dir=p.side;const d=r.dir==='LONG'?1:-1;r.p=p;r.state=p?p.state:'none';r.wait=p?(p.state==='enter'?p.entry:(p.lvl||r.price)):r.price;r.tp=p&&p.tp?p.tp:r.wait*(1+d*(P.tp||0.0108))}
-D.sort((a,b)=>(b.state==='enter')-(a.state==='enter'));
+function prep(){for(const r of D){const p=r.primary;if(p&&p.side)r.dir=p.side;const d=r.dir==='LONG'?1:-1;r.p=p;r.state=p?p.state:'none';r.wait=p?(p.state==='enter'?p.entry:(p.lvl||r.price)):r.price;r.tp=p&&p.tp?p.tp:r.wait*(1+d*(P.tp||0.012))}
+ D.sort((a,b)=>(b.state==='enter')-(a.state==='enter'))}
+prep();
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fx=x=>{if(x==null||isNaN(x))return'–';x=+x;const dp=Math.min(7,Math.max(2,4-Math.floor(Math.log10(Math.abs(x)))));return x.toLocaleString('en-US',{minimumFractionDigits:dp,maximumFractionDigits:dp})};
 const pc=(x,d=1)=>(x>=0?'+':'')+(x*100).toFixed(d)+'%';
@@ -133,7 +134,8 @@ function build(){
  const el=document.getElementById('lc');el.innerHTML='';const C={bg:col('--card'),ink:col('--ink'),mute:col('--mute'),rule:col('--rule'),up:col('--up'),dn:col('--dn')};
  chart=LW.createChart(el,{autoSize:true,layout:{background:{type:'solid',color:C.bg},textColor:C.mute,fontFamily:'Inter, system-ui, sans-serif',fontSize:11},
   grid:{vertLines:{color:C.rule},horzLines:{color:C.rule}},rightPriceScale:{borderColor:C.rule,scaleMargins:{top:.08,bottom:.06}},
-  timeScale:{borderColor:C.rule,timeVisible:true,secondsVisible:false,rightOffset:4},crosshair:{mode:LW.CrosshairMode.Normal},
+  crosshair:{mode:LW.CrosshairMode.Normal},
+  timeScale:{borderColor:C.rule,timeVisible:true,secondsVisible:false,rightOffset:4,tickMarkFormatter:(tm,ty)=>{const d=new Date(tm*1000);return ty<=1?d.toLocaleDateString('de-DE',{month:'short',year:ty===0?'numeric':undefined}):ty===2?d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit'}):d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'})}},
   localization:{timeFormatter:t=>new Date(t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}});
  cs=chart.addCandlestickSeries({upColor:C.up,downColor:C.dn,wickUpColor:C.up,wickDownColor:C.dn,borderVisible:false});
  e20s=chart.addLineSeries({color:'#3a86d6',lineWidth:1.5,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
@@ -215,10 +217,17 @@ const age=()=>{const m=Math.round((Date.now()/1000-P.ts)/60);const nx=new Date()
 const keep=()=>{try{sessionStorage.setItem('sel',JSON.stringify({b:D[cur].base,tf}))}catch(e){}};
 const rf=document.getElementById('rf');let busy=false;
 async function status(){try{return await (await fetch('/api/status',{cache:'no-store'})).json()}catch(e){return null}}
-async function waitNew(){for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,2000));const s=await status();if(s&&s.ts>P.ts){keep();location.reload();return}if(s&&!s.running&&s.err){rf.textContent='Scan failed · retry';busy=false;return}}rf.textContent='↻ Scan now';busy=false}
-rf.addEventListener('click',async()=>{if(busy)return;busy=true;rf.textContent='Scanning… ~10 s';try{await fetch('/api/scan',{method:'POST'})}catch(e){}waitNew()});
-setInterval(async()=>{if(busy)return;const s=await status();if(!s)return;if(s.running){rf.textContent='Scanning…'}else rf.textContent='↻ Scan now';if(s.ts>P.ts){keep();location.reload()}},30000);
-async function live(){const r=D[cur];try{const j=await (await fetch('/api/price?sym='+encodeURIComponent(r.sym),{cache:'no-store'})).json();if(j.price){livePx=j.price;const el=document.getElementById('nowpx');if(el)el.textContent=fx(j.price);
+async function refreshData(){try{const res=await fetch('/api/data',{cache:'no-store'});if(!res.ok)return false;const nd=await res.json();if(!nd.results||!(nd.ts>P.ts))return false;
+ const selB=D[cur]?D[cur].base:null,range=chart?chart.timeScale().getVisibleLogicalRange():null,scrollY=window.scrollY;
+ Object.assign(P,nd);D.length=0;for(const r of nd.results)D.push(r);prep();
+ let i=D.findIndex(r=>r.base===selB);if(i<0)i=0;cur=i;rail();show();draw(false);
+ if(range&&chart){try{chart.timeScale().setVisibleLogicalRange(range)}catch(e){}}window.scrollTo(0,scrollY);
+ age();checkEnters();live();return true}catch(e){return false}}
+async function waitNew(ts0){for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,2000));if(P.ts>ts0){rf.textContent='↻ Scan now';busy=false;return}const s=await status();if(s&&s.ts>ts0){await refreshData();rf.textContent='↻ Scan now';busy=false;return}if(s&&!s.running&&s.err){rf.textContent='Scan failed · retry';busy=false;return}}rf.textContent='↻ Scan now';busy=false}
+rf.addEventListener('click',async()=>{if(busy)return;busy=true;const ts0=P.ts;rf.textContent='Scanning… ~10 s';try{await fetch('/api/scan',{method:'POST'})}catch(e){}waitNew(ts0)});
+setInterval(async()=>{if(busy)return;const s=await status();if(!s)return;if(s.ts>P.ts)await refreshData();rf.textContent=s.running?'Scanning…':'↻ Scan now'},20000);
+async function live(){const r=D[cur];try{const j=await (await fetch('/api/price?sym='+encodeURIComponent(r.sym),{cache:'no-store'})).json();if(j.price){if(D[cur]!==r)return;livePx=j.price;const el=document.getElementById('nowpx');if(el)el.textContent=fx(j.price);
+ try{const ch=r.charts[tf];if(ch&&ch.forming&&cs){const k=ch.c[ch.c.length-1];k[2]=Math.max(k[2],j.price);k[3]=Math.min(k[3],j.price);k[4]=j.price;cs.update({time:k[0],open:k[1],high:k[2],low:k[3],close:k[4]})}}catch(e){}
  if(r.p&&r.state==='enter'&&r.p.entry){const d=r.dir==='LONG'?1:-1,mv=d*(j.price-r.p.entry)/r.p.entry;const sb=document.getElementById('stbadge');if(sb&&mv>=0.005)sb.textContent='Missed · price already moved '+(mv*100).toFixed(1)+'% from entry. Don\'t chase.'}
  if(r.p&&r.p.state==='waiting'){const L=r.dir==='LONG';const hit=L?j.price<=r.p.lvl:j.price>=r.p.lvl;const k='touch|'+r.base+'|'+r.p.lvl;
   try{if(hit&&!sessionStorage.getItem(k)){sessionStorage.setItem(k,'1');notify(`${r.base} reached the ${r.p.tf} Fib ${r.p.r}`,`Wait for the ${r.p.tf} candle to close ${L?'green above':'red below'} ${fx(r.p.lvl)} before entering.`,k)}}catch(e){}}const lv=document.getElementById('live');if(lv)lv.textContent='● live'}}catch(e){}}
@@ -231,9 +240,11 @@ al.addEventListener('click',async()=>{try{if(alOn()){localStorage.setItem('alert
 function beep(){try{const a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.connect(g);g.connect(a.destination);o.frequency.value=880;g.gain.value=.15;o.start();o.stop(a.currentTime+.35)}catch(e){}}
 let SWR=null;try{if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').then(r=>{SWR=r}).catch(()=>{})}catch(e){}
 function notify(title,body,tag){if(!alOn())return;beep();try{if(SWR&&SWR.showNotification){SWR.showNotification(title,{body,tag,icon:'/icon-192.png'});return}}catch(e){}try{new Notification(title,{body,tag})}catch(e){}}
-try{const seen=JSON.parse(localStorage.getItem('seenEnter')||'{}');const now={};
- for(const r of D){if(r.state==='enter'){const k=r.base+'|'+r.p.tf+'|'+r.p.r+'|'+Math.round(r.p.entry*1e6);now[k]=1;if(!seen[k])notify(`${r.base}: enter ${r.dir.toLowerCase()} now${r.p.warn.length?' ⚠':''}`,`${r.p.name}. Entry ~${fx(r.p.entry)}, target ${fx(r.p.tp)}.${r.p.warn.length?' Warning: '+r.p.warn[0]:''}`,k)}}
- localStorage.setItem('seenEnter',JSON.stringify(now))}catch(e){}
+function checkEnters(){try{const seen=JSON.parse(localStorage.getItem('seenEnter')||'{}');const now={};
+ for(const r of D){if(r.state==='enter'){const k=r.base+'|'+r.p.name+'|'+Math.round(r.p.entry*1e6);now[k]=1;if(!seen[k])notify(`${r.base}: enter ${r.dir.toLowerCase()} now${r.p.warn.length?' ⚠':''}`,`${r.p.name}. Entry ~${fx(r.p.entry)}, target ${fx(r.p.tp)}.${r.p.warn.length?' Warning: '+r.p.warn[0]:''}`,k)}}
+ localStorage.setItem('seenEnter',JSON.stringify(Object.assign(seen,now)))}catch(e){}}
+checkEnters();
+try{Object.defineProperty(window,'__fm',{value:{D,P,get cur(){return cur},get tf(){return tf},get chart(){return chart},get series(){return cs}}})}catch(e){}
 document.getElementById('rail').addEventListener('click',e=>{const b=e.target.closest('.mv');if(b)pick(+b.dataset.i)});
 document.querySelectorAll('#tabs button').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));tf=b.dataset.t;draw();keep()}));
 

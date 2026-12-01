@@ -100,6 +100,13 @@ def index():
     return TPL.replace("__DATA__", json.dumps(d).replace("</", "<\\/")).replace("__SRC__", "")
 
 
+@app.get("/api/data")
+def data():
+    d = STATE["data"]
+    if not d: return JSONResponse({"ts": 0}, status_code=503)
+    return JSONResponse(dict(d, every=EVERY_MIN), headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/scan")
 def scan():
     if STATE["running"]: return {"started": False, "running": True}

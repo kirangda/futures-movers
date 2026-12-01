@@ -217,6 +217,17 @@ def setups(V, F, d, price, trend1d):
     return out
 
 
+def chart_data(src, sym, tf, closed, n):
+    """Chart series INCLUDING the still-forming candle (analysis keeps using closed candles only)."""
+    with CLOCK: full = CACHE.get((src, sym, tf))
+    df = full if full is not None and len(full) >= len(closed) else closed
+    df = df.tail(n + 60)
+    e20, e50 = ema(df.c, 20), ema(df.c, 50)
+    df, e20, e50 = df.tail(n), e20.tail(n), e50.tail(n)
+    forming = full is not None and len(full) and float(df.t.iloc[-1]) == float(full.t.iloc[-1])
+    return dict(c=df[["t", "o", "h", "l", "c"]].values.tolist(), e20=e20.tolist(), e50=e50.tolist(), forming=bool(forming))
+
+
 def analyse(src, sym, base, meta):
     D = {tf: candles(src, sym, tf) for tf in ("1h", "4h", "1d")}
     if len(D["1h"]) < 300 or len(D["4h"]) < 60 or len(D["1d"]) < 30: return None
@@ -305,9 +316,7 @@ def analyse(src, sym, base, meta):
                              ext={str(r): x for r, x in f["ext"].items()}) for k, f in F.items()},
                setups=SU, primary=P0,
                strategies=strategies, hist=hist,
-               charts={tf: dict(c=V[tf].tail(n)[["t", "o", "h", "l", "c"]].values.tolist(),
-                                e20=ema(V[tf].c, 20).tail(n).tolist(), e50=ema(V[tf].c, 50).tail(n).tolist())
-                       for tf, n in (("1h", 300), ("4h", 200), ("1d", 200))})
+               charts={tf: chart_data(src, sym, tf, V[tf], n) for tf, n in (("1h", 300), ("4h", 200), ("1d", 200))})
     return out
 
 
