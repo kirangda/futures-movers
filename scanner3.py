@@ -161,9 +161,10 @@ def fib_plays(V, F, d, price, trend1d):
             touched = any((l[k] <= lvl) if d == 1 else (h[k] >= lvl) for k in range(3)) and (wrong or abs(price - lvl) / lvl < 0.015)
             if broken: row.update(state="broken")
             elif rej(-1):
-                e = c[-1] if rej(-1) else c[-2]; row.update(state="enter", entry=e, tp=e * (1 + d * TP))
+                e = c[-1]; row.update(state="enter", entry=e, tp=e * (1 + d * TP))
                 mv = (price - e) / e * d
-                if mv >= 0.005: row.update(state="missed")
+                window = 3600 if ctf == "4h" else 1200
+                if time.time() - (float(df.t.iloc[-1]) + STEP[ctf]) > window or mv >= 0.005: row.update(state="missed")
                 elif mv <= -0.01: row.update(state="touched")
             elif touched: row.update(state="touched")
             else: row.update(state="waiting", dist=(price - lvl) / price * d * 100)
@@ -179,19 +180,34 @@ def trend_play(V, price, d4):
     r24 = c[-1] / c[-7] - 1; r72 = c[-1] / c[-19] - 1; r7 = c[-1] / c[-43] - 1
     e20 = ema(df.c, 20).values; ext = c[-1] / e20[-1] - 1
     vr = v[-6:].sum() / max(1e-9, v[-48:-6].mean() * 6)
-    active = r24 >= 0.05 and r72 >= 0.20 and c[-1] >= e20[-1]
-    if not active and not (r72 >= 0.20 and c[-1] >= e20[-1] and c[-2] < o[-2]):  # keep tracking one red candle into the dip
+    # Like the backtest: the trend signal (>=5% in 24h, >=20% in 3 days, above the 4h EMA20) may have fired
+    # up to 9 candles ago; the dip and the bounce come after it.
+    sig = [i for i in range(len(c) - 9, len(c)) if i >= 18 and c[i] / c[i - 6] - 1 >= 0.05 and c[i] / c[i - 18] - 1 >= 0.20 and c[i] >= e20[i]]
+    if not sig: return None
+    s0 = sig[0]
+    if not any(c[j] < o[j] for j in range(s0 + 1, len(c))) and not (len(c) - 1 in sig):
         return None
-    row = dict(kind="trend", name="Trend + dip", tf="4h", ctf="4h", r="trend", hr=96, hev=96, lq=0.0, hold=5,
+    row = dict(kind="trend", name="Trend + dip", tf="4h", ctf="4h", r="trend", hr=98, hev=98, lq=0.0, hold=5,
                next_close=(int(df.t.iloc[-1]) // 14400 + 2) * 14400, lvl=None, fail=None, warn=[],
                r24=r24 * 100, r72=r72 * 100)
-    if c[-1] > o[-1] and c[-2] < o[-2]:
-        e = c[-1]; row.update(state="enter", entry=e, tp=e * (1 + TP))
-        mv = (price - e) / e
-        if mv >= 0.005: row.update(state="missed")
-        elif mv <= -0.01: row.update(state="touched", lvl=e)
+    # the red "dip" run right before the last candle (up to 3 red candles)
+    k = -2
+    while k >= -4 and c[k - 1] < o[k - 1] and c[k] < o[k]: k -= 1
+    dip_open = o[k] if c[k] < o[k] else None
+    closed_at = float(df.t.iloc[-1]) + 14400
+    if c[-1] > o[-1] and dip_open is not None:
+        if c[-1] > dip_open:
+            e = c[-1]; row.update(state="enter", entry=e, tp=e * (1 + TP), lvl=dip_open)
+            mv = (price - e) / e
+            if time.time() - closed_at > 3600 or mv >= 0.005: row.update(state="missed")
+            elif mv <= -0.01: row.update(state="touched", lvl=dip_open)
+        else:
+            row.update(state="weak", lvl=dip_open)
     elif c[-1] < o[-1]:
-        row.update(state="touched", lvl=c[-1])
+        # dip in progress: the open of the red run is the level a green 4h close must beat
+        k = -1
+        while k >= -3 and c[k - 1] < o[k - 1]: k -= 1
+        row.update(state="touched", lvl=o[k])
     else:
         row.update(state="waiting", dist=0.0)
     if r24 > 0.5: row["warn"].append(f"Up {r24*100:.0f}% in 24h: parabolic. All 4 liquidations in testing came after moves like this.")
@@ -202,7 +218,7 @@ def trend_play(V, price, d4):
     return row
 
 
-RANK = {"enter": 0, "touched": 1, "waiting": 2, "missed": 3, "broken": 4}
+RANK = {"enter": 0, "touched": 1, "waiting": 2, "weak": 3, "missed": 3, "broken": 4}
 
 
 def setups(V, F, d, price, trend1d):
@@ -290,8 +306,9 @@ def analyse(src, sym, base, meta):
                                entry=P0.get("entry"), tp=P0.get("tp"), size=notional, liq=liq(P0.get("entry") or P0["lvl"]), warn=P0["warn"]))
     TRD = next((z for z in SU if z["kind"] == "trend"), None)
     if TRD:
-        t = (f"Coin is trending: {TRD['r24']:+.0f}% in 24h, {TRD['r72']:+.0f}% in 3 days. Wait for a red 4h candle (the dip), then enter after the next green 4h close. "
-             "Target +1.2%, close after 5 days if not reached. 300-day test: 96% hit the target, about 9 € a day on 1,000 €.")
+        t = (f"Coin is trending: {TRD['r24']:+.0f}% in 24h, {TRD['r72']:+.0f}% in 3 days. Wait for a red 4h candle (the dip), then enter only if the next green 4h candle closes above where the dip started. "
+             "Only a strong green close counts: it must close above the open of the red dip candle(s). Target +1.2%, close after 5 days if not reached. "
+             "300-day test: 98% hit the target, about 6 € a day on 1,000 €, worst drop 9%.")
         strategies.append(dict(name="Trend + dip", kind="confirm", text=t, lvl=TRD.get("lvl") or price, state=TRD["state"],
                                entry=TRD.get("entry"), tp=TRD.get("tp"), size=notional, liq=(TRD.get("entry") or price) * (1 - (1 / LEV - 0.01)), warn=TRD["warn"]))
     hi20 = V["1h"].h.iloc[-21:-1].max() if d == 1 else V["1h"].l.iloc[-21:-1].min()
