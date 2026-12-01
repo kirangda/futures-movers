@@ -21,7 +21,7 @@ auto-scan every few minutes, and a live price for the selected coin.
 Open http://localhost:8000
 
 ## Settings (environment variables)
-- `SCAN_EVERY_MIN` - minutes between automatic scans (default 5)
+- `SCAN_EVERY_MIN` - minutes between automatic scans (default 1)
 - `TZ_NAME` - time zone for the "snapshot" time (default Europe/Berlin)
 
 Uses only KuCoin's public market data (no API keys).

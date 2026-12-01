@@ -47,7 +47,7 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 .sec{margin-top:16px}
 </style></head><body>
 <div class="wrap">
-<header style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap"><div><h1>Futures movers</h1><p class="meta" id="meta"></p></div><div style="text-align:right"><button id="rf" style="font:600 15px Inter;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--ink);color:var(--bg);cursor:pointer">↻ Scan now</button><p class="meta" id="age" style="margin-top:6px"></p></div></header>
+<header style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap"><div><h1>Futures movers</h1><p class="meta" id="meta"></p></div><div style="text-align:right"><button id="al" style="font:600 15px Inter;min-height:44px;padding:0 14px;border-radius:12px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer;margin-right:8px">🔔 Alerts off</button><button id="rf" style="font:600 15px Inter;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--ink);color:var(--bg);cursor:pointer">↻ Scan now</button><p class="meta" id="age" style="margin-top:6px"></p></div></header>
 <nav class="rail" id="rail" aria-label="Top movers"></nav>
 <div class="grid">
  <section class="card">
@@ -64,22 +64,25 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
  </aside>
 </div>
 <section class="card sec"><h2>Strategies for this coin</h2><div id="strat" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0 12px"></div></section>
-<p class="note">Take-profit is +1% net after futures fees (limit entry 0.02%, market exit 0.06%). Position is 1,000 USDT at 2x = 2,000. Liquidation is shown as the price where 2x margin runs out; there is no stop loss. Direction weights the 1d trend most, then 4h, then 1h, plus candle patterns, chart patterns and where price sits in each Fib swing. The server scans KuCoin automatically every few minutes; Scan now runs one immediately. The Now price updates live every 5 seconds.</p>
+<p class="note">Entries need a rejection candle at the Fib level: the candle wicks into the level and closes back on the right side. Take-profit is +1% net after futures fees. Position is 1,000 USDT at 2x = 2,000. Liquidation is shown as the price where 2x margin runs out; there is no stop loss. Direction weights the 1d trend most, then 4h, then 1h, plus candle patterns, chart patterns and where price sits in each Fib swing. The server scans KuCoin automatically every few minutes; Scan now runs one immediately. The Now price updates live every 5 seconds.</p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
 {
 const P=__DATA__,D=P.results;
+const ST={enter:'Enter now',touched:'At level · wait for close',waiting:'Waiting',broken:'Level broken'};
+for(const r of D){const p=r.primary,d=r.dir==='LONG'?1:-1;r.p=p;r.state=p?p.state:'none';r.wait=p?(p.state==='enter'?p.entry:p.lvl):r.price;r.tp=p&&p.tp?p.tp:r.wait*(1+d*(P.tp||0.0108))}
+D.sort((a,b)=>(b.state==='enter')-(a.state==='enter'));
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fx=x=>{if(x==null||isNaN(x))return'–';x=+x;const dp=Math.min(7,Math.max(2,4-Math.floor(Math.log10(Math.abs(x)))));return x.toLocaleString('en-US',{minimumFractionDigits:dp,maximumFractionDigits:dp})};
 const pc=(x,d=1)=>(x>=0?'+':'')+(x*100).toFixed(d)+'%';
 const vol=v=>v>=1e9?(v/1e9).toFixed(1)+'B':(v/1e6).toFixed(0)+'M';
 let cur=0,tf='4h';const sv=document.getElementById('sv');
 document.getElementById('meta').textContent=`KuCoin ${P.src==='futures'?'USDT-M futures':'spot prices (futures API not reachable yet)'} · snapshot ${P.tstr} · ${D.length} coins · 24h change and volume`;
-function rail(){document.getElementById('rail').innerHTML=D.map((r,i)=>{const L=r.dir==='LONG';return `<button class="mv${i===cur?' on':''}" data-i="${i}"><b>${esc(r.base)}</b><span class="c" style="color:${r.chg>=0?'var(--up)':'var(--dn)'}">${pc(r.chg)}</span><span class="pill ${L?'pu':'pd'}">${L?'▲ Up':'▼ Down'} · ${esc(r.conf)}</span><small style="display:block;color:var(--mute);font-size:12px;margin-top:6px">Vol ${vol(r.vol)}</small></button>`}).join('')}
+function rail(){document.getElementById('rail').innerHTML=D.map((r,i)=>{const L=r.dir==='LONG';return `<button class="mv${i===cur?' on':''}" data-i="${i}"><b>${esc(r.base)}</b><span class="c" style="color:${r.chg>=0?'var(--up)':'var(--dn)'}">${pc(r.chg)}</span><span class="pill ${L?'pu':'pd'}">${L?'▲ Up':'▼ Down'} · ${esc(r.conf)}</span><small style="display:block;font-size:12px;margin-top:6px;font-weight:600;color:${r.state==='enter'?(L?'var(--up)':'var(--dn)'):r.state==='touched'?'var(--wait)':'var(--mute)'}">${r.state==='enter'?'● ':''}${esc(ST[r.state]||'No setup')}${r.state==='waiting'&&r.p?' · '+r.p.dist.toFixed(1)+'%':''}</small><small style="display:block;color:var(--mute);font-size:12px">Vol ${vol(r.vol)}</small></button>`}).join('')}
 function drawSvg(){
  const r=D[cur],ch=r.charts[tf],c=ch.c,f=r.fibs[tf],W=sv.clientWidth,H=sv.clientHeight,nar=W<520,pl=4,pr=nar?62:84,pt=10,pb=14;
- const L=r.dir==='LONG';const ld=r.strategies[1].orders||[];const lines=[r.price,r.wait,r.tp,...ld.map(o=>o.px)];
+ const L=r.dir==='LONG';const ld=[];const lines=[r.price,r.wait,r.tp,...ld.map(o=>o.px)];
  let lo=Math.min(...c.map(k=>k[3]),...lines),hi=Math.max(...c.map(k=>k[2]),...lines);const pad=(hi-lo)*.04;lo-=pad;hi+=pad;
  const y=v=>pt+(hi-v)/(hi-lo)*(H-pt-pb),cw=(W-pl-pr)/c.length,X=i=>pl+i*cw+cw/2;let s='';const lab=[];
  for(const [k,v] of Object.entries(f.levels)){if(v<lo||v>hi)continue;const g=k==='0.5'||k==='0.618';
@@ -125,8 +128,8 @@ function draw(fit=true){
  const F=r.fibs[tf];
  if(show_.fib){
   const all=[[F.full['0.0']??F.full['0'],'0',2],[F.levels['0.236'],'0.236',0],[F.levels['0.382'],'0.382',0],[F.levels['0.5'],'0.5',1],[F.levels['0.618'],'0.618',1],[F.levels['0.786'],'0.786',0],[F.full['1.0']??F.full['1'],'1',2]];
-  for(const [v,k,g] of all)add({price:v,color:g===1?C.ink:C.mute,lineWidth:g===1?1.5:1,lineStyle:g===2?LS.Solid:g===1?LS.Dashed:LS.Dotted,axisLabelVisible:true,title:`${tf} ${k}`});
-  for(const [k,v] of Object.entries(F.ext))add({price:v,color:C.up,lineWidth:1,lineStyle:LS.SparseDotted,axisLabelVisible:true,title:`${tf} ext ${k}`});
+  for(const [v,k,g] of all)add({price:v,color:g===1?C.ink:C.mute,lineWidth:g===1?1.5:1,lineStyle:g===2?LS.Solid:g===1?LS.Dashed:LS.Dotted,axisLabelVisible:true,title:k});
+  for(const [k,v] of Object.entries(F.ext))add({price:v,color:C.up,lineWidth:1,lineStyle:LS.SparseDotted,axisLabelVisible:true,title:k});
  }
  if(show_.mtf)for(const o of ['1h','4h','1d']){if(o===tf)continue;const G=r.fibs[o];for(const k of ['0.382','0.5','0.618'])add({price:G.levels[k],color:C.wait,lineWidth:1,lineStyle:LS.Dotted,axisLabelVisible:true,title:`${o} ${k}`})}
  try{const ts=new Set(c.map(k=>k[0]));const mk=[];
@@ -136,9 +139,10 @@ function draw(fit=true){
  const span={'1h':'hours','4h':'4h candles','1d':'days'}[tf],days={'1h':F.look/24,'4h':F.look/6,'1d':F.look}[tf];
  const dt=t=>new Date(t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:tf==='1d'?undefined:'2-digit',minute:tf==='1d'?undefined:'2-digit'});
  document.getElementById('fibinfo').textContent=`${tf} Fib: ${F.up?'up-leg':'down-leg'} from swing ${F.up?'low':'high'} ${fx(F.up?F.low:F.high)} (${dt(F.up?F.t_lo:F.t_hi)}) to swing ${F.up?'high':'low'} ${fx(F.up?F.high:F.low)} (${dt(F.up?F.t_hi:F.t_lo)}), searched over the last ${F.look} ${span} (${Math.round(days)} days). Levels are measured back from the ${F.up?'high':'low'}: 0 = ${F.up?'high':'low'}, 1 = ${F.up?'low':'high'}; price now sits at ${F.ratio.toFixed(3)}.`;
- if(show_.ord){(r.strategies[1].orders||[]).slice(1).forEach((o,j)=>add({price:o.px,color:C.wait,lineWidth:1,lineStyle:LS.Dashed,axisLabelVisible:true,title:'Ladder '+(j+2)}));
-  add({price:r.wait,color:C.wait,lineWidth:2,lineStyle:LS.Solid,axisLabelVisible:true,title:L?'Buy':'Sell'});
-  add({price:r.tp,color:C.up,lineWidth:2,lineStyle:LS.Solid,axisLabelVisible:true,title:'TP +1%'});
+ if(show_.ord){[].forEach((o,j)=>add({price:o.px,color:C.wait,lineWidth:1,lineStyle:LS.Dashed,axisLabelVisible:true,title:'Ladder '+(j+2)}));
+  if(r.p){add({price:r.p.lvl,color:C.wait,lineWidth:2,lineStyle:r.state==='enter'?LS.Dashed:LS.Solid,axisLabelVisible:true,title:'Watch '+r.p.r});
+   if(r.state==='enter'){add({price:r.p.entry,color:C.ink,lineWidth:2,lineStyle:LS.Solid,axisLabelVisible:true,title:L?'Enter long':'Enter short'});
+    add({price:r.p.tp,color:C.up,lineWidth:2,lineStyle:LS.Solid,axisLabelVisible:true,title:'TP +1%'})}}
   add({price:r.strategies[0].liq,color:C.dn,lineWidth:1,lineStyle:LS.LargeDashed,axisLabelVisible:true,title:'Liquidation'})}
  cs.applyOptions({autoscaleInfoProvider:orig=>{const a=orig();if(!a||!show_.fib)return a;const ex=Object.values(F.ext);
   a.priceRange.minValue=Math.min(a.priceRange.minValue,F.low,...(F.up?[]:ex));a.priceRange.maxValue=Math.max(a.priceRange.maxValue,F.high,...(F.up?ex:[]));return a}});
@@ -157,10 +161,14 @@ function show(){
  const r=D[cur],L=r.dir==='LONG',st=r.strategies,h=r.hist;
  document.getElementById('coin').textContent=r.base;
  document.getElementById('vd').innerHTML=`<span style="color:${L?'var(--up)':'var(--dn)'}">${L?'Leans up':'Leans down'}</span> <span class="pill ${L?'pu':'pd'}">${esc(r.conf)}</span>`;
- document.getElementById('ticket').innerHTML=`<div class="tk"><small>Wait to ${L?'buy':'sell'} at · ${esc(r.wait_lbl)}</small><b style="color:var(--wait)">${fx(r.wait)}</b></div><div class="tk"><small>Take profit · +1% net</small><b style="color:var(--up)">${fx(r.tp)}</b></div><div class="tk"><small>Now · 24h <span id="live" style="color:var(--up)"></span></small><b id="nowpx">${fx(r.price)}</b> <span style="color:${r.chg>=0?'var(--up)':'var(--dn)'};font-weight:600">${pc(r.chg)}</span></div><div class="tk"><small>Liquidation at 2x</small><b style="color:var(--dn)">${fx(st[0].liq)}</b></div>`;
+ const p=r.p,nc=p?new Date(p.next_close*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):'';
+ const msg=!p?'No pullback setup in the trade direction right now.':p.state==='enter'?`${p.tf} candle closed back ${L?'above':'below'} Fib ${p.r}. Enter ${L?'long':'short'} now near ${fx(p.entry)}, take profit ${fx(p.tp)}.`:p.state==='touched'?`Price is at the ${p.tf} Fib ${p.r}. Wait for the ${p.tf} candle closing at ${nc} to close ${L?'green above':'red below'} ${fx(p.lvl)}. Don't enter before.`:p.state==='broken'?`Price closed past the 0.786 level; this swing's setup is off.`:`Waiting for price to ${L?'drop':'rise'} ${p.dist.toFixed(1)}% to the ${p.tf} Fib ${p.r}. No order yet.`;
+ const bg=p&&p.state==='enter'?(L?'var(--upbg)':'var(--dnbg)'):'var(--waitbg)',fg=p&&p.state==='enter'?(L?'var(--up)':'var(--dn)'):'var(--wait)';
+ document.getElementById('ticket').innerHTML=`<div class="tk" style="grid-column:1/-1;background:${bg}"><small style="color:${fg};font-weight:600">${esc(p?ST[p.state]:'No setup')}${p?' · '+p.tf+' Fib '+p.r+' · '+p.hr+'% hit +1% in 24h historically':''}</small><span style="font-size:15px">${esc(msg)}</span></div>
+ <div class="tk"><small>${p&&p.state==='enter'?'Entry':'Watch level'}</small><b style="color:var(--wait)">${fx(p?(p.state==='enter'?p.entry:p.lvl):null)}</b></div><div class="tk"><small>Take profit · +1% net</small><b style="color:var(--up)">${p&&p.tp?fx(p.tp):'after entry'}</b></div><div class="tk"><small>Now · 24h <span id="live" style="color:var(--up)"></span></small><b id="nowpx">${fx(r.price)}</b> <span style="color:${r.chg>=0?'var(--up)':'var(--dn)'};font-weight:600">${pc(r.chg)}</span></div><div class="tk"><small>Setup off if close past</small><b style="color:var(--dn)">${fx(p?p.fail:null)}</b></div>`;
  document.getElementById('tft').innerHTML=`<tr><th></th><th>Trend</th><th>RSI</th><th>Patterns · Fib</th></tr>`+['1d','4h','1h'].map(t=>{const p=[...r.cp[t],...r.ch[t]];return `<tr><td>${t}</td><td>${arrow(r.trend[t])}</td><td>${Math.round(r.rsi[t])}</td><td>${p.length?esc(p.join(', '))+'<br>':''}<span style="color:var(--mute)">${esc(fibPos(r.fibs[t]))}</span></td></tr>`}).join('');
  document.getElementById('notes').innerHTML=r.notes.map(n=>`<p style="margin:10px 0 0;font-size:14px;color:var(--dn)">${esc(n)}</p>`).join('');
- document.getElementById('strat').innerHTML=st.map((s,i)=>`<div class="st"><h3>${i+1}. ${esc(s.name)}</h3><p>${esc(s.text)}</p>${s.orders?s.orders.map((o,j)=>`<div class="ord"><span>Order ${j+1} · ${esc(o.tf)} Fib ${esc(o.r)} · ${o.dist.toFixed(1)}% away</span><span>${fx(o.px)} · ${Math.round(o.usdt)} USDT</span></div>`).join('')+`<div class="ord"><span>Average if all fill</span><span>${fx(s.entry)}</span></div>`:''}${s.kind!=='note'?`<div class="ord"><span>${s.orders?'Take profit on average':'Entry'}</span><span>${s.orders?fx(s.tp):fx(s.entry)}</span></div>${s.orders?'':`<div class="ord"><span>Take profit</span><span style="color:var(--up)">${fx(s.tp)}</span></div>`}<div class="ord"><span>Liquidation (2x)</span><span style="color:var(--dn)">${fx(s.liq)}</span></div>`:''}</div>`).join('');
+ document.getElementById('strat').innerHTML=st.map((s,i)=>s.kind==='confirm'?`<div class="st" style="border:2px solid var(--wait)"><h3>${i+1}. ${esc(s.name)}</h3><p>${esc(s.text)}</p><div class="ord"><span>Watch level</span><span>${fx(s.lvl)}</span></div><div class="ord"><span>Status</span><span>${esc(ST[s.state])}</span></div>${s.entry?`<div class="ord"><span>Entry (candle close)</span><span>${fx(s.entry)}</span></div><div class="ord"><span>Take profit</span><span style="color:var(--up)">${fx(s.tp)}</span></div>`:''}<div class="ord"><span>Liquidation (2x)</span><span style="color:var(--dn)">${fx(s.liq)}</span></div></div>`:`<div class="st"><h3>${i+1}. ${esc(s.name)}</h3><p>${esc(s.text)}</p>${s.orders?s.orders.map((o,j)=>`<div class="ord"><span>Order ${j+1} · ${esc(o.tf)} Fib ${esc(o.r)} · ${o.dist.toFixed(1)}% away</span><span>${fx(o.px)} · ${Math.round(o.usdt)} USDT</span></div>`).join('')+`<div class="ord"><span>Average if all fill</span><span>${fx(s.entry)}</span></div>`:''}${s.kind!=='note'?`<div class="ord"><span>${s.orders?'Take profit on average':'Entry'}</span><span>${s.orders?fx(s.tp):fx(s.entry)}</span></div>${s.orders?'':`<div class="ord"><span>Take profit</span><span style="color:var(--up)">${fx(s.tp)}</span></div>`}<div class="ord"><span>Liquidation (2x)</span><span style="color:var(--dn)">${fx(s.liq)}</span></div>`:''}</div>`).join('');
  const m=(v,col)=>`<div class="meter"><i style="width:${Math.min(100,v*100)}%;background:${col}"></i></div>`;
  document.getElementById('hist').innerHTML=`<h2>Without a stop: what history says</h2><p style="margin:0 0 10px;font-size:14px;color:var(--mute)">Entering ${L?'long':'short'} at every hourly close over the last ${h.days} days, then waiting for +1% net.</p>
  <div class="stats"><div class="sx"><b>${Math.round(h.hit24*100)}%</b><small>hit +1% within 24h</small>${m(h.hit24,'var(--up)')}</div>
@@ -177,11 +185,21 @@ const age=()=>{const m=Math.round((Date.now()/1000-P.ts)/60);const nx=new Date()
 const keep=()=>{try{sessionStorage.setItem('sel',JSON.stringify({b:D[cur].base,tf}))}catch(e){}};
 const rf=document.getElementById('rf');let busy=false;
 async function status(){try{return await (await fetch('/api/status',{cache:'no-store'})).json()}catch(e){return null}}
-async function waitNew(){for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,3000));const s=await status();if(s&&s.ts>P.ts){keep();location.reload();return}if(s&&!s.running&&s.err){rf.textContent='Scan failed · retry';busy=false;return}}rf.textContent='↻ Scan now';busy=false}
-rf.addEventListener('click',async()=>{if(busy)return;busy=true;rf.textContent='Scanning… ~1 min';try{await fetch('/api/scan',{method:'POST'})}catch(e){}waitNew()});
+async function waitNew(){for(let i=0;i<60;i++){await new Promise(r=>setTimeout(r,2000));const s=await status();if(s&&s.ts>P.ts){keep();location.reload();return}if(s&&!s.running&&s.err){rf.textContent='Scan failed · retry';busy=false;return}}rf.textContent='↻ Scan now';busy=false}
+rf.addEventListener('click',async()=>{if(busy)return;busy=true;rf.textContent='Scanning… ~10 s';try{await fetch('/api/scan',{method:'POST'})}catch(e){}waitNew()});
 setInterval(async()=>{if(busy)return;const s=await status();if(!s)return;if(s.running){rf.textContent='Scanning…'}else rf.textContent='↻ Scan now';if(s.ts>P.ts){keep();location.reload()}},30000);
-async function live(){const r=D[cur];try{const j=await (await fetch('/api/price?sym='+encodeURIComponent(r.sym),{cache:'no-store'})).json();if(j.price){const el=document.getElementById('nowpx');if(el)el.textContent=fx(j.price);const lv=document.getElementById('live');if(lv)lv.textContent='● live'}}catch(e){}}
+async function live(){const r=D[cur];try{const j=await (await fetch('/api/price?sym='+encodeURIComponent(r.sym),{cache:'no-store'})).json();if(j.price){const el=document.getElementById('nowpx');if(el)el.textContent=fx(j.price);
+ if(r.p&&r.p.state==='waiting'){const L=r.dir==='LONG';const hit=L?j.price<=r.p.lvl:j.price>=r.p.lvl;const k='touch|'+r.base+'|'+r.p.lvl;
+  try{if(hit&&!sessionStorage.getItem(k)){sessionStorage.setItem(k,'1');notify(`${r.base} reached the ${r.p.tf} Fib ${r.p.r}`,`Wait for the ${r.p.tf} candle to close ${L?'green above':'red below'} ${fx(r.p.lvl)} before entering.`,k)}}catch(e){}}const lv=document.getElementById('live');if(lv)lv.textContent='● live'}}catch(e){}}
 setInterval(live,5000);
+const al=document.getElementById('al');const alOn=()=>{try{return localStorage.getItem('alerts')==='1'&&'Notification' in window&&Notification.permission==='granted'}catch(e){return false}};
+const setAl=()=>{al.textContent=alOn()?'🔔 Alerts on':'🔕 Alerts off'};setAl();
+al.addEventListener('click',async()=>{try{if(alOn()){localStorage.setItem('alerts','0')}else{const p=await Notification.requestPermission();if(p==='granted'){localStorage.setItem('alerts','1');beep()}}}catch(e){}setAl()});
+function beep(){try{const a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.connect(g);g.connect(a.destination);o.frequency.value=880;g.gain.value=.15;o.start();o.stop(a.currentTime+.35)}catch(e){}}
+function notify(title,body,tag){if(!alOn())return;try{new Notification(title,{body,tag});beep()}catch(e){}}
+try{const seen=JSON.parse(localStorage.getItem('seenEnter')||'{}');const now={};
+ for(const r of D){if(r.state==='enter'){const k=r.base+'|'+r.p.tf+'|'+r.p.r+'|'+Math.round(r.p.entry*1e6);now[k]=1;if(!seen[k])notify(`${r.base}: enter ${r.dir.toLowerCase()} now`,`${r.p.tf} Fib ${r.p.r} rejection closed. Entry ~${fx(r.p.entry)}, TP ${fx(r.p.tp)}.`,k)}}
+ localStorage.setItem('seenEnter',JSON.stringify(now))}catch(e){}
 document.getElementById('rail').addEventListener('click',e=>{const b=e.target.closest('.mv');if(b)pick(+b.dataset.i)});
 document.querySelectorAll('#tabs button').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));tf=b.dataset.t;draw();keep()}));
 let start=0;try{const s=JSON.parse(sessionStorage.getItem('sel')||'null');if(s){const i=D.findIndex(r=>r.base===s.b);if(i>=0)start=i;if(s.tf){tf=s.tf;document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.t===tf))}}}catch(e){}

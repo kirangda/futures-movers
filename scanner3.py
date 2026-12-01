@@ -3,7 +3,8 @@
 1h/4h/1d trend, candle + chart patterns, Fibonacci per TF, direction verdict,
 limit-entry ladder, 1% net take-profit, and a no-stop history check (how deep and how long
 positions went before reaching +1%)."""
-import time, sys, json
+import time, sys, json, threading
+from concurrent.futures import ThreadPoolExecutor
 import requests, numpy as np, pandas as pd
 from kucoin_scanner import ema, rsi, atr, trend, candle_patterns, chart_patterns
 
@@ -59,25 +60,40 @@ def universe(src):
     return top
 
 
-def candles(src, sym, tf):
+def _fetch(src, sym, tf, pages=None):
     now = int(time.time())
     if src == "futures":
-        g = {"1h": 60, "4h": 240, "1d": 1440}[tf]; pages = {"1h": 7, "4h": 2, "1d": 1}[tf]
+        g = {"1h": 60, "4h": 240, "1d": 1440}[tf]; pages = pages or {"1h": 7, "4h": 2, "1d": 1}[tf]
         frames, end = [], now * 1000
         for _ in range(pages):          # API returns max 200 candles ending at `to`; page backwards
             d = jget(FUT, "/api/v1/kline/query", symbol=sym, granularity=g, to=end)
             if not d: break
             frames += d; end = int(d[0][0]) - 1
             if len(d) < 200: break
-            time.sleep(0.05)
         df = pd.DataFrame([r[:6] for r in frames], columns=["t", "o", "h", "l", "c", "v"]).astype(float)
         df["t"] = df.t / 1000
     else:
         typ, sec, n = {"1h": ("1hour", 3600, 1500), "4h": ("4hour", 14400, 300), "1d": ("1day", 86400, 200)}[tf]
         d = jget(SPOT, "/api/v1/market/candles", symbol=sym, type=typ, startAt=now - sec * n, endAt=now)
         df = pd.DataFrame(d, columns=["t", "o", "c", "h", "l", "v", "q"]).astype(float)[["t", "o", "h", "l", "c", "v"]]
-    df = df.drop_duplicates("t").sort_values("t")
-    return df.iloc[:-1].reset_index(drop=True)
+    return df.drop_duplicates("t").sort_values("t").reset_index(drop=True)
+
+
+CACHE, CLOCK = {}, threading.Lock()
+KEEP = {"1h": 1500, "4h": 400, "1d": 200}
+
+
+def candles(src, sym, tf):
+    """Full history on first call, then only the newest page merged into the cached history."""
+    key = (src, sym, tf)
+    with CLOCK: old = CACHE.get(key)
+    if old is None:
+        df = _fetch(src, sym, tf)
+    else:
+        new = _fetch(src, sym, tf, pages=1) if src == "futures" else _fetch(src, sym, tf)
+        df = pd.concat([old, new]).drop_duplicates("t", keep="last").sort_values("t").tail(KEEP[tf]).reset_index(drop=True)
+    with CLOCK: CACHE[key] = df
+    return df.iloc[:-1].reset_index(drop=True)   # drop the still-forming candle
 
 
 def fib(df, look):
@@ -113,6 +129,44 @@ def no_stop_history(h1, d):
                 mae_med=float(np.median(allmae)), mae_p90=float(np.percentile(allmae, 90)), mae_max=float(allmae.max()),
                 liq=float((allmae >= (100 / LEV - 1)).mean()), over10=float((allmae >= 10).mean()),
                 stuck=len(mae_open), stuck_worst=float(max(mae_open) * 100) if mae_open else 0.0)
+
+
+# Backtested on top-25 KuCoin futures, ~2 months: share of rejection entries reaching +1% net within 24h
+HIT = {("4h", 0.5): (94, 98), ("4h", 0.618): (84, 43), ("1h", 0.618): (85, 497), ("1h", 0.382): (83, 703),
+       ("4h", 0.382): (82, 174), ("1h", 0.5): (82, 633)}
+NEXT_CLOSE = {"1h": 3600, "4h": 14400}
+
+
+def setups(V, F, d, price):
+    """Confirmation entries: watch 0.382/0.5/0.618 of the 1h and 4h swing in the trade direction.
+    waiting -> touched (wick reached the level) -> ENTER (candle closed back on the right side) / broken."""
+    out = []
+    for tf in ("4h", "1h"):
+        f, df = F[tf], V[tf]
+        if (1 if f["up"] else -1) != d: continue          # only pullbacks inside a leg that points our way
+        H, L = f["high"], f["low"]; R = H - L
+        fail = (H - 0.786 * R) if d == 1 else (L + 0.786 * R)
+        o, h, l, c = df.o.values[-3:], df.h.values[-3:], df.l.values[-3:], df.c.values[-3:]
+        broken = any((x < fail) if d == 1 else (x > fail) for x in c)
+        for r in (0.382, 0.5, 0.618):
+            lvl = f["levels"][r]; hr, n = HIT[(tf, r)]
+            row = dict(tf=tf, r=r, lvl=lvl, hr=hr, n=n, fail=fail, next_close=(int(df.t.iloc[-1]) // NEXT_CLOSE[tf] + 2) * NEXT_CLOSE[tf])
+            rej = lambda k: ((l[k] <= lvl and c[k] > lvl and c[k] > o[k]) if d == 1 else (h[k] >= lvl and c[k] < lvl and c[k] < o[k]))
+            wrong_side = (price < lvl) if d == 1 else (price > lvl)
+            touched = any((l[k] <= lvl) if d == 1 else (h[k] >= lvl) for k in range(3)) and (wrong_side or abs(price - lvl) / lvl < 0.015)
+            if broken:
+                row.update(state="broken")
+            elif rej(-1) or (rej(-2) and abs(price - c[-2]) / c[-2] < 0.004):
+                e = c[-1] if rej(-1) else c[-2]
+                row.update(state="enter", entry=e, tp=e * (1 + d * TP), age=0 if rej(-1) else 1)
+            elif touched:
+                row.update(state="touched")
+            else:
+                row.update(state="waiting", dist=(price - lvl) / price * d * 100)
+            out.append(row)
+    rank = {"enter": 0, "touched": 1, "waiting": 2, "broken": 3}
+    out.sort(key=lambda z: (rank[z["state"]], -z["hr"] if z["state"] != "waiting" else (z["dist"] > 8, -z["hr"], z["dist"])))
+    return out
 
 
 def analyse(src, sym, base, meta):
@@ -163,21 +217,26 @@ def analyse(src, sym, base, meta):
     best = picks[0]
     liq = lambda e: e * (1 - d * (1 / LEV - 0.01))
 
-    strategies = [
-        dict(name="Wait at the first Fib level", kind="single",
-             text=f"One limit order at {best['tf']} {best['r']} ({best['dist']*100:.1f}% away). Take profit at +1% net.",
-             entry=best["px"], tp=best["px"] * (1 + d * TP), size=notional, liq=liq(best["px"])),
-        dict(name="Ladder into the pullback", kind="ladder",
-             text="Split the position across Fib levels. If price dips further you buy cheaper, and the target moves to 1% above your average.",
-             entry=avg, tp=avg * (1 + d * TP), size=notional, liq=liq(avg), orders=ladder),
-    ]
+    SU = setups(V, F, d, price)
+    P0 = SU[0] if SU else None
+    side = "green" if d == 1 else "red"; above = "above" if d == 1 else "below"
+    strategies = []
+    if P0:
+        t = (f"Wait for price to reach the {P0['tf']} Fib {P0['r']} at {P0['lvl']:.6g}. Do not place an order there. "
+             f"Enter only when a {P0['tf']} candle wicks into it and closes back {above} it as a {side} candle. "
+             f"Take profit +1% net from that close. Historically {P0['hr']}% of these reached +1% within 24h ({P0['n']} trades).")
+        strategies.append(dict(name="Rejection at Fib (recommended)", kind="confirm", text=t, lvl=P0["lvl"], state=P0["state"],
+                               entry=P0.get("entry"), tp=P0.get("tp"), size=notional, liq=liq(P0.get("entry") or P0["lvl"])))
     hi20 = V["1h"].h.iloc[-21:-1].max() if d == 1 else V["1h"].l.iloc[-21:-1].min()
-    strategies.append(dict(name="Breakout and retest", kind="single",
-        text=f"If the 1h candle closes {'above' if d==1 else 'below'} {hi20:.6g}, enter on the retest of that level. Use this when price runs without pulling back.",
+    strategies.append(dict(name="Breakout, then retest with confirmation", kind="single",
+        text=f"If the 1h candle closes {above} {hi20:.6g}, wait for price to come back to it and close {above} it again as a {side} candle, then enter.",
         entry=hi20, tp=hi20 * (1 + d * TP), size=notional, liq=liq(hi20)))
+    strategies.append(dict(name="Limit ladder (riskier)", kind="ladder",
+        text="Resting limit orders fill even when the level breaks: in testing, 25–34% of 1h limit fills saw price close past 0.786. Use small size if you use it.",
+        entry=avg, tp=avg * (1 + d * TP), size=notional, liq=liq(avg), orders=ladder))
     if (d == 1 and R["4h"] > 75) or (d == -1 and R["4h"] < 25):
         strategies.append(dict(name="Wait it out", kind="note",
-            text="4h is stretched. The better entry usually comes after a cool-off, so let the ladder orders sit rather than chasing."))
+            text="4h is stretched. Pullbacks to the levels are likely; let the rejection setup come to you rather than chasing."))
 
     hist = no_stop_history(D["1h"], d)
     out = dict(sym=sym, base=base, src=src, price=price, chg=meta["chg"], vol=meta["vol"], funding=meta.get("funding"),
@@ -188,7 +247,7 @@ def analyse(src, sym, base, meta):
                              levels={str(r): x for r, x in f["levels"].items()},
                              full={str(r): x for r, x in f["full"].items()},
                              ext={str(r): x for r, x in f["ext"].items()}) for k, f in F.items()},
-               wait=best["px"], wait_lbl=f"{best['tf']} Fib {best['r']}", tp=best["px"] * (1 + d * TP),
+               setups=SU, primary=P0,
                strategies=strategies, hist=hist,
                charts={tf: dict(c=V[tf].tail(n)[["t", "o", "h", "l", "c"]].values.tolist(),
                                 e20=ema(V[tf].c, 20).tail(n).tolist(), e50=ema(V[tf].c, 50).tail(n).tolist())
@@ -199,13 +258,11 @@ def analyse(src, sym, base, meta):
 def run():
     src = "futures" if futures_ok() else "spot"
     top = universe(src)
-    res = []
-    for r in top.itertuples():
-        try:
-            a = analyse(src, r.sym, r.base, dict(chg=r.chg, vol=r.vol, funding=r.funding))
-            if a: res.append(a)
+    def one(r):
+        try: return analyse(src, r.sym, r.base, dict(chg=r.chg, vol=r.vol, funding=r.funding))
         except Exception as e: print("skip", r.sym, e, file=sys.stderr)
-        time.sleep(0.1)
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        res = [a for a in ex.map(one, list(top.itertuples())) if a]
     res.sort(key=lambda a: a["chg"], reverse=True)
     return dict(ts=int(time.time()), src=src, lev=LEV, capital=CAPITAL, tp=TP, results=res)
 

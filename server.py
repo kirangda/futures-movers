@@ -7,7 +7,7 @@ from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 import scanner3
 
-EVERY_MIN = int(os.getenv("SCAN_EVERY_MIN", "5"))
+EVERY_MIN = int(os.getenv("SCAN_EVERY_MIN", "1"))
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Europe/Berlin"))
 TPL = open(os.path.join(os.path.dirname(__file__), "tpl3.html"), encoding="utf-8").read()
 STATE = {"data": None, "running": False, "err": None, "started": 0}
@@ -42,9 +42,9 @@ def start():
 
 
 WAIT_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Futures Movers</title><meta http-equiv="refresh" content="8"></head>
+<title>Futures Movers</title><meta http-equiv="refresh" content="5"></head>
 <body style="font:16px system-ui;display:grid;place-items:center;height:90vh;margin:0;background:#f4f4f1;color:#111">
-<div style="text-align:center"><h1 style="margin:0 0 8px">Futures movers</h1><p>First scan is running (about a minute). This page reloads by itself.</p><p style="color:#c33">%s</p></div></body></html>"""
+<div style="text-align:center"><h1 style="margin:0 0 8px">Futures movers</h1><p>First scan is running (about 15 seconds). This page reloads by itself.</p><p style="color:#c33">%s</p></div></body></html>"""
 
 
 @app.get("/", response_class=HTMLResponse)
