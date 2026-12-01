@@ -25,3 +25,10 @@ Open http://localhost:8000
 - `TZ_NAME` - time zone for the "snapshot" time (default Europe/Berlin)
 
 Uses only KuCoin's public market data (no API keys).
+
+## Phone notifications (work even when the app is closed)
+The server sends a push when any coin turns to "Enter now" (warnings included).
+- **ntfy (easiest):** install the ntfy app, subscribe to a long random topic name, and set `NTFY_TOPIC` to the same name in Render → Environment.
+- **Telegram:** create a bot with @BotFather, then set `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID`.
+On Render the app pings itself every 10 minutes (via `RENDER_EXTERNAL_URL`) so scans and alerts keep running while the app is closed.
+Keep the topic name private: anyone who knows it can read the alerts.

@@ -2,7 +2,7 @@
 and on a timer, and serves the interactive page."""
 import json, os, threading, time, datetime
 from zoneinfo import ZoneInfo
-import requests
+import requests, hashlib
 from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 import scanner3
@@ -11,6 +11,10 @@ EVERY_MIN = int(os.getenv("SCAN_EVERY_MIN", "1"))
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Europe/Berlin"))
 TPL = open(os.path.join(os.path.dirname(__file__), "tpl3.html"), encoding="utf-8").read()
 STATE = {"data": None, "running": False, "err": None, "started": 0}
+NTFY_TOPIC = os.getenv("NTFY_TOPIC", "").strip()
+TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
+APP_URL = os.getenv("RENDER_EXTERNAL_URL", os.getenv("APP_URL", "")).rstrip("/")
+SEEN = set()       # setups already notified
 LOCK = threading.Lock()
 app = FastAPI(title="Futures Movers")
 
@@ -22,12 +26,51 @@ def do_scan():
     try:
         d = scanner3.clean(scanner3.run())
         d["tstr"] = datetime.datetime.fromtimestamp(d["ts"], TZ).strftime("%d %b, %H:%M")
+        first = STATE["data"] is None
         STATE["data"], STATE["err"] = d, None
+        push_new_entries(d, quiet=first)
     except Exception as e:
         STATE["err"] = f"{type(e).__name__}: {e}"
     finally:
         STATE["running"] = False
     return True
+
+
+def push(title, body, tags=""):
+    """Send a phone notification through ntfy and/or Telegram (whichever is configured)."""
+    if NTFY_TOPIC:
+        try:
+            requests.post(f"https://ntfy.sh/{NTFY_TOPIC}", data=body.encode("utf-8"), timeout=10,
+                          headers={"Title": title.encode("utf-8"), "Tags": tags, "Priority": "high", **({"Click": APP_URL} if APP_URL else {})})
+        except Exception as e: print("ntfy failed", e)
+    if TG_TOKEN and TG_CHAT:
+        try:
+            requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", timeout=10,
+                          json={"chat_id": TG_CHAT, "text": f"{title}\n{body}" + (f"\n{APP_URL}" if APP_URL else ""), "disable_web_page_preview": True})
+        except Exception as e: print("telegram failed", e)
+
+
+def push_new_entries(d, quiet=False):
+    for r in d.get("results", []):
+        for z in r.get("setups") or []:
+            if z.get("state") != "enter" or not z.get("entry"): continue
+            key = f"{r['base']}|{z['name']}|{z['entry']:.8g}"
+            if key in SEEN: continue
+            SEEN.add(key)
+            if quiet: continue
+            side = z.get("side", r["dir"])
+            body = (f"{z['name']} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} (+1.2%) · close by {z.get('hold', 5)} days")
+            if z.get("warn"): body += "\n⚠ " + "\n⚠ ".join(z["warn"])
+            push(f"{r['base']}: enter {side.lower()} now" + (" ⚠" if z.get("warn") else ""), body,
+                 "warning" if z.get("warn") else ("chart_with_upwards_trend" if side == "LONG" else "chart_with_downwards_trend"))
+
+
+def keep_awake():
+    """Render's free plan sleeps after 15 min without visits; a ping every 10 min keeps scans (and alerts) running."""
+    while APP_URL:
+        time.sleep(600)
+        try: requests.get(APP_URL + "/healthz", timeout=15)
+        except Exception: pass
 
 
 def loop():
@@ -39,6 +82,7 @@ def loop():
 @app.on_event("startup")
 def start():
     threading.Thread(target=loop, daemon=True).start()
+    threading.Thread(target=keep_awake, daemon=True).start()
 
 
 WAIT_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -66,7 +110,7 @@ def scan():
 @app.get("/api/status")
 def status():
     d = STATE["data"]
-    return {"ts": d["ts"] if d else 0, "running": STATE["running"], "err": STATE["err"], "every": EVERY_MIN}
+    return {"ts": d["ts"] if d else 0, "running": STATE["running"], "err": STATE["err"], "every": EVERY_MIN, "push": bool(NTFY_TOPIC or (TG_TOKEN and TG_CHAT))}
 
 
 @app.get("/api/price")
@@ -83,3 +127,33 @@ def price(sym: str = Query(..., max_length=30)):
 
 @app.get("/healthz")
 def health(): return {"ok": True}
+
+
+@app.post("/api/test-notify")
+def test_notify():
+    if not (NTFY_TOPIC or (TG_TOKEN and TG_CHAT)): return {"ok": False, "msg": "No NTFY_TOPIC or TELEGRAM_TOKEN/TELEGRAM_CHAT_ID set on the server."}
+    push("Futures movers: test", "Notifications are working. You'll get one when a coin turns to Enter now.", "white_check_mark")
+    return {"ok": True}
+
+
+SW = """self.addEventListener('install',e=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
+self.addEventListener('notificationclick',e=>{e.notification.close();e.waitUntil(self.clients.matchAll({type:'window'}).then(c=>c.length?c[0].focus():self.clients.openWindow('/')))});"""
+
+
+@app.get("/sw.js")
+def sw():
+    from fastapi.responses import Response
+    return Response(SW, media_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/manifest.json")
+def manifest():
+    return {"name": "Futures Movers", "short_name": "Movers", "start_url": "/", "display": "standalone",
+            "background_color": "#f4f4f1", "theme_color": "#101112",
+            "icons": [{"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"}, {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"}]}
+
+
+@app.get("/icon-{size}.png")
+def icon(size: int):
+    from fastapi.responses import FileResponse
+    return FileResponse(os.path.join(os.path.dirname(__file__), f"icon-{512 if size >= 512 else 192}.png"), media_type="image/png")

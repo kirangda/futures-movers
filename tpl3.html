@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Futures Movers</title>
+<link rel="manifest" href="/manifest.json"><meta name="theme-color" content="#101112"><link rel="apple-touch-icon" href="/icon-192.png"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
 /* VOICE: a sharp trading app, calm and direct
@@ -53,7 +54,7 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 
 </style></head><body>
 <div class="wrap">
-<header style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap"><div><h1>Futures movers</h1><p class="meta" id="meta"></p></div><div style="text-align:right"><button id="al" style="font:600 15px Inter;min-height:44px;padding:0 14px;border-radius:12px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer;margin-right:8px">🔔 Alerts off</button><button id="rf" style="font:600 15px Inter;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--ink);color:var(--bg);cursor:pointer">↻ Scan now</button><p class="meta" id="age" style="margin-top:6px"></p></div></header>
+<header style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap"><div><h1>Futures movers</h1><p class="meta" id="meta"></p></div><div style="text-align:right"><button id="al" style="font:600 15px Inter;min-height:44px;padding:0 14px;border-radius:12px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer;margin-right:8px">🔔 Alerts off</button><button id="rf" style="font:600 15px Inter;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--ink);color:var(--bg);cursor:pointer">↻ Scan now</button><p class="meta" id="age" style="margin-top:6px"></p><p class="meta" id="pushst" style="margin-top:2px"></p></div></header>
 <nav class="rail" id="rail" aria-label="Top movers"></nav>
 <div class="grid">
  <section class="card">
@@ -222,11 +223,14 @@ async function live(){const r=D[cur];try{const j=await (await fetch('/api/price?
  if(r.p&&r.p.state==='waiting'){const L=r.dir==='LONG';const hit=L?j.price<=r.p.lvl:j.price>=r.p.lvl;const k='touch|'+r.base+'|'+r.p.lvl;
   try{if(hit&&!sessionStorage.getItem(k)){sessionStorage.setItem(k,'1');notify(`${r.base} reached the ${r.p.tf} Fib ${r.p.r}`,`Wait for the ${r.p.tf} candle to close ${L?'green above':'red below'} ${fx(r.p.lvl)} before entering.`,k)}}catch(e){}}const lv=document.getElementById('live');if(lv)lv.textContent='● live'}}catch(e){}}
 setInterval(live,5000);
+status().then(s=>{const el=document.getElementById('pushst');if(!s||!el)return;el.innerHTML=s.push?'📱 Phone alerts on · <a href="#" id="tpush" style="color:inherit">send test</a>':'📱 Phone alerts not set up yet';
+ const tp=document.getElementById('tpush');if(tp)tp.addEventListener('click',async e=>{e.preventDefault();tp.textContent='sending…';try{const j=await (await fetch('/api/test-notify',{method:'POST'})).json();tp.textContent=j.ok?'sent ✓':'failed'}catch(x){tp.textContent='failed'}})});
 const al=document.getElementById('al');const alOn=()=>{try{return localStorage.getItem('alerts')==='1'&&'Notification' in window&&Notification.permission==='granted'}catch(e){return false}};
 const setAl=()=>{al.textContent=alOn()?'🔔 Alerts on':'🔕 Alerts off'};setAl();
 al.addEventListener('click',async()=>{try{if(alOn()){localStorage.setItem('alerts','0')}else{const p=await Notification.requestPermission();if(p==='granted'){localStorage.setItem('alerts','1');beep()}}}catch(e){}setAl()});
 function beep(){try{const a=new (window.AudioContext||window.webkitAudioContext)(),o=a.createOscillator(),g=a.createGain();o.connect(g);g.connect(a.destination);o.frequency.value=880;g.gain.value=.15;o.start();o.stop(a.currentTime+.35)}catch(e){}}
-function notify(title,body,tag){if(!alOn())return;try{new Notification(title,{body,tag});beep()}catch(e){}}
+let SWR=null;try{if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').then(r=>{SWR=r}).catch(()=>{})}catch(e){}
+function notify(title,body,tag){if(!alOn())return;beep();try{if(SWR&&SWR.showNotification){SWR.showNotification(title,{body,tag,icon:'/icon-192.png'});return}}catch(e){}try{new Notification(title,{body,tag})}catch(e){}}
 try{const seen=JSON.parse(localStorage.getItem('seenEnter')||'{}');const now={};
  for(const r of D){if(r.state==='enter'){const k=r.base+'|'+r.p.tf+'|'+r.p.r+'|'+Math.round(r.p.entry*1e6);now[k]=1;if(!seen[k])notify(`${r.base}: enter ${r.dir.toLowerCase()} now${r.p.warn.length?' ⚠':''}`,`${r.p.name}. Entry ~${fx(r.p.entry)}, target ${fx(r.p.tp)}.${r.p.warn.length?' Warning: '+r.p.warn[0]:''}`,k)}}
  localStorage.setItem('seenEnter',JSON.stringify(now))}catch(e){}

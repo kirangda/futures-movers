@@ -8,3 +8,5 @@ services:
     envVars:
       - key: SCAN_EVERY_MIN
         value: "1"
+      - key: NTFY_TOPIC
+        sync: false
