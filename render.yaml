@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: futures-movers
+    runtime: docker
+    plan: free
+    region: frankfurt
+    healthCheckPath: /healthz
+    envVars:
+      - key: SCAN_EVERY_MIN
+        value: "5"
