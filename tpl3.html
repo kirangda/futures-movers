@@ -179,7 +179,7 @@ function show(){
  <div class="sx"><b style="color:var(--dn)">${(h.liq*100).toFixed(1)}%</b><small>of entries liquidated at 2x</small>${m(h.liq*5,'var(--dn)')}</div></div>
  ${h.stuck?`<p style="margin:10px 0 0;font-size:14px">${h.stuck} entries never reached +1% and are still down up to ${h.stuck_worst.toFixed(0)}%.</p>`:''}`;
 }
-function pick(i){cur=i;rail();show();draw();try{keep()}catch(e){}}
+function pick(i,keepTf){cur=i;const r=D[i];if(!keepTf&&r.p&&r.p.tf){tf=r.p.tf;document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.t===tf))}rail();show();draw();try{keep()}catch(e){}}
 const age=()=>{const m=Math.round((Date.now()/1000-P.ts)/60);const nx=new Date();nx.setMinutes(0,0,0);nx.setHours(nx.getHours()+1);
  document.getElementById('age').textContent=`Updated ${m<1?'just now':m<60?m+' min ago':Math.floor(m/60)+'h '+(m%60)+'m ago'} · auto-scan every ${P.every||5} min`};age();setInterval(age,30000);
 const keep=()=>{try{sessionStorage.setItem('sel',JSON.stringify({b:D[cur].base,tf}))}catch(e){}};
@@ -202,7 +202,7 @@ try{const seen=JSON.parse(localStorage.getItem('seenEnter')||'{}');const now={};
  localStorage.setItem('seenEnter',JSON.stringify(now))}catch(e){}
 document.getElementById('rail').addEventListener('click',e=>{const b=e.target.closest('.mv');if(b)pick(+b.dataset.i)});
 document.querySelectorAll('#tabs button').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));tf=b.dataset.t;draw();keep()}));
-let start=0;try{const s=JSON.parse(sessionStorage.getItem('sel')||'null');if(s){const i=D.findIndex(r=>r.base===s.b);if(i>=0)start=i;if(s.tf){tf=s.tf;document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.t===tf))}}}catch(e){}
-pick(start);live();
+let start=0,hadTf=false;try{const s=JSON.parse(sessionStorage.getItem('sel')||'null');if(s){const i=D.findIndex(r=>r.base===s.b);if(i>=0)start=i;if(s.tf){hadTf=true;tf=s.tf;document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.t===tf))}}}catch(e){}
+pick(start,hadTf);live();
 }
 </script>__SRC__</body></html>
