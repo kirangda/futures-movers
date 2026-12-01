@@ -11,7 +11,7 @@ from kucoin_scanner import ema, rsi, atr, trend, candle_patterns, chart_patterns
 SPOT, FUT = "https://api.kucoin.com", "https://api-futures.kucoin.com"
 CAPITAL, LEV = 1000.0, 2.0
 FEE_RT = 0.0008                  # futures: limit in (0.02%) + market out (0.06%)
-TP = 0.01 + FEE_RT               # 1% net
+TP = 0.012                       # 1.2% price move (~1.1% net after fees)
 MIN_VOL = 3_000_000
 EXCL = {"USDC", "USDT", "DAI", "TUSD", "FDUSD", "USDD", "PYUSD", "XAUT", "PAXG", "EUR", "USDE", "USD1"}
 STOCKS = {"GOOGL", "TSLA", "META", "AAPL", "NVDA", "MSFT", "AMZN", "COIN", "MSTR", "SPY", "QQQ", "HOOD", "CRCL", "NFLX", "AMD"}
@@ -132,40 +132,79 @@ def no_stop_history(h1, d):
 
 
 # Backtested on top-25 KuCoin futures, ~2 months: share of rejection entries reaching +1% net within 24h
-HIT = {("4h", 0.5): (94, 98), ("4h", 0.618): (84, 43), ("1h", 0.618): (85, 497), ("1h", 0.382): (83, 703),
-       ("4h", 0.382): (82, 174), ("1h", 0.5): (82, 633)}
-NEXT_CLOSE = {"1h": 3600, "4h": 14400}
+# 150-day backtest, top-25 futures, no stop: share of entries reaching the target within 24h / eventually; liquidated
+HIT = {("4h", "4h", 0.382): (79, 95, 2.2), ("4h", "4h", 0.5): (84, 98, 1.2), ("4h", "4h", 0.618): (76, 96, 2.4),
+       ("4h", "1h", 0.382): (83, 98, 1.5), ("4h", "1h", 0.5): (79, 95, 2.1), ("4h", "1h", 0.618): (81, 97, 1.9)}
+STEP = {"1h": 3600, "4h": 14400}
 
 
-def setups(V, F, d, price):
-    """Confirmation entries: watch 0.382/0.5/0.618 of the 1h and 4h swing in the trade direction.
-    waiting -> touched (wick reached the level) -> ENTER (candle closed back on the right side) / broken."""
-    out = []
-    for tf in ("4h", "1h"):
-        f, df = F[tf], V[tf]
-        if (1 if f["up"] else -1) != d: continue          # only pullbacks inside a leg that points our way
-        H, L = f["high"], f["low"]; R = H - L
-        fail = (H - 0.786 * R) if d == 1 else (L + 0.786 * R)
-        o, h, l, c = df.o.values[-3:], df.h.values[-3:], df.l.values[-3:], df.c.values[-3:]
+def fib_plays(V, F, d, price, trend1d):
+    """4h Fib levels (0.382/0.5/0.618) of a leg pointing our way, confirmed by a 4h or a 1h rejection candle."""
+    out = []; f = F["4h"]
+    if (1 if f["up"] else -1) != d: return out
+    H, L = f["high"], f["low"]; R = H - L
+    fail = (H - 0.786 * R) if d == 1 else (L + 0.786 * R)
+    for ctf in ("4h", "1h"):
+        df = V[ctf]; o, h, l, c = df.o.values[-3:], df.h.values[-3:], df.l.values[-3:], df.c.values[-3:]
         broken = any((x < fail) if d == 1 else (x > fail) for x in c)
         for r in (0.382, 0.5, 0.618):
-            lvl = f["levels"][r]; hr, n = HIT[(tf, r)]
-            row = dict(tf=tf, r=r, lvl=lvl, hr=hr, n=n, fail=fail, next_close=(int(df.t.iloc[-1]) // NEXT_CLOSE[tf] + 2) * NEXT_CLOSE[tf])
+            lvl = f["levels"][r]; h24, hev, lq = HIT[("4h", ctf, r)]
+            row = dict(kind="fib", name=f"4h Fib {r} · {ctf} candle", tf="4h", ctf=ctf, r=r, lvl=lvl, hr=h24, hev=hev, lq=lq, fail=fail,
+                       hold=10, next_close=(int(df.t.iloc[-1]) // STEP[ctf] + 2) * STEP[ctf], warn=[])
             rej = lambda k: ((l[k] <= lvl and c[k] > lvl and c[k] > o[k]) if d == 1 else (h[k] >= lvl and c[k] < lvl and c[k] < o[k]))
-            wrong_side = (price < lvl) if d == 1 else (price > lvl)
-            touched = any((l[k] <= lvl) if d == 1 else (h[k] >= lvl) for k in range(3)) and (wrong_side or abs(price - lvl) / lvl < 0.015)
-            if broken:
-                row.update(state="broken")
+            wrong = (price < lvl) if d == 1 else (price > lvl)
+            touched = any((l[k] <= lvl) if d == 1 else (h[k] >= lvl) for k in range(3)) and (wrong or abs(price - lvl) / lvl < 0.015)
+            if broken: row.update(state="broken")
             elif rej(-1) or (rej(-2) and abs(price - c[-2]) / c[-2] < 0.004):
-                e = c[-1] if rej(-1) else c[-2]
-                row.update(state="enter", entry=e, tp=e * (1 + d * TP), age=0 if rej(-1) else 1)
-            elif touched:
-                row.update(state="touched")
-            else:
-                row.update(state="waiting", dist=(price - lvl) / price * d * 100)
+                e = c[-1] if rej(-1) else c[-2]; row.update(state="enter", entry=e, tp=e * (1 + d * TP))
+                if (price - e) / e * d >= TP * 0.7: row.update(state="missed")
+            elif touched: row.update(state="touched")
+            else: row.update(state="waiting", dist=(price - lvl) / price * d * 100)
+            if trend1d != d: row["warn"].append("Daily trend does not agree with this side. In testing, trades with the daily trend were liquidated less than half as often.")
             out.append(row)
-    rank = {"enter": 0, "touched": 1, "waiting": 2, "broken": 3}
-    out.sort(key=lambda z: (rank[z["state"]], -z["hr"] if z["state"] != "waiting" else (z["dist"] > 8, -z["hr"], z["dist"])))
+    return out
+
+
+def trend_play(V, price, d4):
+    """Trend + dip: coin up >=5% in 24h and >=20% over 3 days; wait for a red 4h candle, enter after the next green close."""
+    df = V["4h"]; o, h, l, c, v = df.o.values, df.h.values, df.l.values, df.c.values, df.v.values
+    if len(c) < 50: return None
+    r24 = c[-1] / c[-7] - 1; r72 = c[-1] / c[-19] - 1; r7 = c[-1] / c[-43] - 1
+    e20 = ema(df.c, 20).values; ext = c[-1] / e20[-1] - 1
+    vr = v[-6:].sum() / max(1e-9, v[-48:-6].mean() * 6)
+    active = r24 >= 0.05 and r72 >= 0.20 and c[-1] >= e20[-1]
+    if not active and not (r72 >= 0.20 and c[-1] >= e20[-1] and c[-2] < o[-2]):  # keep tracking one red candle into the dip
+        return None
+    row = dict(kind="trend", name="Trend + dip", tf="4h", ctf="4h", r="trend", hr=96, hev=96, lq=0.0, hold=5,
+               next_close=(int(df.t.iloc[-1]) // 14400 + 2) * 14400, lvl=None, fail=None, warn=[],
+               r24=r24 * 100, r72=r72 * 100)
+    if c[-1] > o[-1] and c[-2] < o[-2]:
+        e = c[-1]; row.update(state="enter", entry=e, tp=e * (1 + TP))
+        if (price - e) / e >= TP * 0.7: row.update(state="missed")
+    elif c[-1] < o[-1]:
+        row.update(state="touched", lvl=c[-1])
+    else:
+        row.update(state="waiting", dist=0.0)
+    if r24 > 0.5: row["warn"].append(f"Up {r24*100:.0f}% in 24h: parabolic. All 4 liquidations in testing came after moves like this.")
+    if r72 > 1.0 or r7 > 1.0: row["warn"].append(f"Up {max(r72,r7)*100:.0f}% in {'3' if r72 > 1.0 else '7'} days: blow-off risk (BLESS, BEAT, AKE were liquidated like this).")
+    if ext > 0.30: row["warn"].append(f"Price is {ext*100:.0f}% above the 4h EMA20: overextended.")
+    if vr > 10: row["warn"].append(f"Volume is {vr:.0f}x normal: often marks a top.")
+    if r24 < 0: row["warn"].append("Coin is already down on the day: the trend may have flipped.")
+    return row
+
+
+RANK = {"enter": 0, "touched": 1, "waiting": 2, "missed": 3, "broken": 4}
+
+
+def setups(V, F, d, price, trend1d):
+    out = fib_plays(V, F, d, price, trend1d)
+    tp_ = trend_play(V, price, d) if d == 1 or trend1d == 1 else None
+    if tp_: out.append(tp_)
+    for z in out:
+        z["side"] = "LONG" if (d == 1 or z["kind"] == "trend") else "SHORT"
+        if z["side"] == "SHORT":
+            z["warn"].insert(0, "Short trade: in testing, shorts were liquidated 4x as often as longs (3.2% vs 0.8%), mostly on small coins that kept pumping.")
+    out.sort(key=lambda z: (RANK[z["state"]], len(z["warn"]) > 0, -z["hr"], z.get("dist", 0) or 0))
     return out
 
 
@@ -217,16 +256,23 @@ def analyse(src, sym, base, meta):
     best = picks[0]
     liq = lambda e: e * (1 - d * (1 / LEV - 0.01))
 
-    SU = setups(V, F, d, price)
+    SU = setups(V, F, d, price, tr['1d'])
     P0 = SU[0] if SU else None
     side = "green" if d == 1 else "red"; above = "above" if d == 1 else "below"
     strategies = []
-    if P0:
-        t = (f"Wait for price to reach the {P0['tf']} Fib {P0['r']} at {P0['lvl']:.6g}. Do not place an order there. "
-             f"Enter only when a {P0['tf']} candle wicks into it and closes back {above} it as a {side} candle. "
-             f"Take profit +1% net from that close. Historically {P0['hr']}% of these reached +1% within 24h ({P0['n']} trades).")
-        strategies.append(dict(name="Rejection at Fib (recommended)", kind="confirm", text=t, lvl=P0["lvl"], state=P0["state"],
-                               entry=P0.get("entry"), tp=P0.get("tp"), size=notional, liq=liq(P0.get("entry") or P0["lvl"])))
+    if P0 and P0["kind"] == "fib":
+        side = "green" if P0["side"] == "LONG" else "red"; above = "above" if P0["side"] == "LONG" else "below"
+        t = (f"Wait for price to reach the 4h Fib {P0['r']} at {P0['lvl']:.6g}. Don't place an order there. "
+             f"Enter only when a {P0['ctf']} candle wicks into it and closes back {above} it as a {side} candle. "
+             f"Target +1.2%. Close after {P0['hold']} days if not reached. Historically {P0['hr']}% hit within 24h, {P0['hev']}% eventually, {P0['lq']}% liquidated.")
+        strategies.append(dict(name=P0["name"], kind="confirm", text=t, lvl=P0["lvl"], state=P0["state"],
+                               entry=P0.get("entry"), tp=P0.get("tp"), size=notional, liq=liq(P0.get("entry") or P0["lvl"]), warn=P0["warn"]))
+    TRD = next((z for z in SU if z["kind"] == "trend"), None)
+    if TRD:
+        t = (f"Coin is trending: {TRD['r24']:+.0f}% in 24h, {TRD['r72']:+.0f}% in 3 days. Wait for a red 4h candle (the dip), then enter after the next green 4h close. "
+             "Target +1.2%, close after 5 days if not reached. 300-day test: 96% hit the target, about 9 € a day on 1,000 €.")
+        strategies.append(dict(name="Trend + dip", kind="confirm", text=t, lvl=TRD.get("lvl") or price, state=TRD["state"],
+                               entry=TRD.get("entry"), tp=TRD.get("tp"), size=notional, liq=(TRD.get("entry") or price) * (1 - (1 / LEV - 0.01)), warn=TRD["warn"]))
     hi20 = V["1h"].h.iloc[-21:-1].max() if d == 1 else V["1h"].l.iloc[-21:-1].min()
     strategies.append(dict(name="Breakout, then retest with confirmation", kind="single",
         text=f"If the 1h candle closes {above} {hi20:.6g}, wait for price to come back to it and close {above} it again as a {side} candle, then enter.",
