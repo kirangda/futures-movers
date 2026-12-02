@@ -32,3 +32,9 @@ The server sends a push when any coin turns to "Enter now" (warnings included).
 - **Telegram:** create a bot with @BotFather, then set `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID`.
 On Render the app pings itself every 10 minutes (via `RENDER_EXTERNAL_URL`) so scans and alerts keep running while the app is closed.
 Keep the topic name private: anyone who knows it can read the alerts.
+
+## Signal tracker (keeps every "Enter now" and its result)
+Every Enter now signal is logged as a paper trade (1,000 EUR at 2x, +1.2% target, time exit, liquidation)
+and followed to its result. To keep the log across restarts, add `GITHUB_TOKEN` in Render → Environment:
+a fine-grained token with access to this repository only and **Contents: Read and write**.
+The log is saved to `signal-log.json` on a separate `signal-log` branch, which does not trigger deploys.

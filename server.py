@@ -6,6 +6,7 @@ import requests, hashlib
 from fastapi import FastAPI, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 import scanner3
+import tracker
 
 EVERY_MIN = int(os.getenv("SCAN_EVERY_MIN", "1"))
 TZ = ZoneInfo(os.getenv("TZ_NAME", "Europe/Berlin"))
@@ -29,6 +30,11 @@ def do_scan():
         STATE["data"], STATE["err"] = d, None
         try: push_new_entries(d)
         except Exception as e: print("push_new_entries failed", e, flush=True)
+        try:
+            tracker.record(d["results"])
+            tracker.update(lambda sym: tracker_candles(d["src"], sym))
+            tracker.save()
+        except Exception as e: print("tracker failed", e, flush=True)
     except Exception as e:
         STATE["err"] = f"{type(e).__name__}: {e}"
     finally:
@@ -93,6 +99,13 @@ def keep_awake():
         except Exception: pass
 
 
+def tracker_candles(src, sym):
+    with scanner3.CLOCK: df = scanner3.CACHE.get((src, sym, "1h"))
+    if df is None or not len(df) or time.time() - df.t.iloc[-1] > 7200:
+        df = scanner3._fetch(src, sym, "1h", pages=2)
+    return df
+
+
 def loop():
     while True:
         do_scan()
@@ -101,6 +114,7 @@ def loop():
 
 @app.on_event("startup")
 def start():
+    tracker.load()
     threading.Thread(target=loop, daemon=True).start()
     threading.Thread(target=keep_awake, daemon=True).start()
 
@@ -125,6 +139,16 @@ def data():
     d = STATE["data"]
     if not d: return JSONResponse({"ts": 0}, status_code=503)
     return JSONResponse(dict(d, every=EVERY_MIN), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/signals")
+def signals():
+    return JSONResponse(tracker.summary(), headers={"Cache-Control": "no-store"})
+
+
+@app.on_event("shutdown")
+def stop():
+    tracker.save(force=True)
 
 
 @app.post("/api/scan")

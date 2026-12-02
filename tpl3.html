@@ -46,6 +46,20 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 .meter{height:8px;border-radius:4px;background:var(--rule);margin-top:6px;overflow:hidden}.meter i{display:block;height:100%}
 .note{font-size:13px;color:var(--mute);margin:16px 0 40px}
 .sec{margin-top:16px}
+.trk-sb{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin:12px 0 18px}
+.sbc{background:var(--bg);border-radius:14px;padding:14px 16px}.sbc h3{margin:0 0 2px;font:700 15px Archivo}.sbc .big{font:800 28px Archivo;display:block;margin:4px 0 2px}
+.sbc .row{display:flex;justify-content:space-between;font-size:13px;color:var(--mute);padding:3px 0;border-top:1px solid var(--rule)}.sbc .row b{color:var(--ink);font-weight:600}
+.days{display:grid;gap:6px;margin:6px 0 18px}.dy{display:grid;grid-template-columns:64px minmax(0,1fr) 84px;align-items:center;gap:10px;font-size:13px;font-variant-numeric:tabular-nums}
+.dy .bar{height:14px;position:relative;background:var(--rule);border-radius:4px;overflow:hidden}.dy .bar i{position:absolute;top:0;bottom:0;border-radius:4px}
+.dy span:last-child{text-align:right;font-weight:600}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}.chips button{font:500 13px Inter;min-height:36px;padding:0 12px;border-radius:99px;border:1px solid var(--rule);background:transparent;color:var(--mute);cursor:pointer}.chips button.on{border-color:var(--ink);color:var(--ink);background:var(--card)}
+.sg{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;gap:10px;align-items:center;padding:12px 0;border-top:1px solid var(--rule)}
+.sg .c1 b{font:700 16px Archivo}.sg .c1 small,.sg .c2 small{display:block;color:var(--mute);font-size:12px}
+.sg .st{font-size:12px;font-weight:600;padding:3px 8px;border-radius:99px;display:inline-block}
+.sg .pl{font:800 17px Archivo;text-align:right;white-space:nowrap}.sg .pl small{display:block;font:500 12px Inter;color:var(--mute)}
+.prog{height:5px;background:var(--rule);border-radius:3px;margin-top:6px;overflow:hidden}.prog i{display:block;height:100%}
+@media(max-width:560px){.sg{grid-template-columns:minmax(0,1fr) auto}.sg .c2{grid-column:1/-1;order:3}}
+
 .jr{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}.jr th,.jr td{padding:8px 6px;border-bottom:1px solid var(--rule);text-align:right;white-space:nowrap}.jr th{color:var(--mute);font-weight:500;font-size:13px}.jr td:first-child,.jr th:first-child{text-align:left}
 .jf{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:10px 0}.jf label{font-size:13px;color:var(--mute);display:grid;gap:4px}
 .jf input,.jf select,.jc input{font:16px Inter;min-height:44px;padding:0 10px;border:1px solid var(--rule);border-radius:10px;background:var(--bg);color:var(--ink);width:100%}
@@ -54,7 +68,7 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 
 </style></head><body>
 <div class="wrap">
-<header style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap"><div><h1>Futures movers</h1><p class="meta" id="meta"></p></div><div style="text-align:right"><button id="al" style="font:600 15px Inter;min-height:44px;padding:0 14px;border-radius:12px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer;margin-right:8px">🔔 Alerts off</button><button id="rf" style="font:600 15px Inter;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--ink);color:var(--bg);cursor:pointer">↻ Scan now</button><p class="meta" id="age" style="margin-top:6px"></p><p class="meta" id="pushst" style="margin-top:2px"></p></div></header>
+<header style="display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap"><div><h1>Futures movers</h1><p class="meta" id="meta"></p><p class="meta" style="margin-top:4px"><a href="#tracker" style="color:inherit">Signal tracker ↓</a> · <a href="#journal" style="color:inherit">My journal ↓</a></p></div><div style="text-align:right"><button id="al" style="font:600 15px Inter;min-height:44px;padding:0 14px;border-radius:12px;border:1.5px solid var(--ink);background:transparent;color:var(--ink);cursor:pointer;margin-right:8px">🔔 Alerts off</button><button id="rf" style="font:600 15px Inter;min-height:44px;padding:0 18px;border-radius:12px;border:0;background:var(--ink);color:var(--bg);cursor:pointer">↻ Scan now</button><p class="meta" id="age" style="margin-top:6px"></p><p class="meta" id="pushst" style="margin-top:2px"></p></div></header>
 <nav class="rail" id="rail" aria-label="Top movers"></nav>
 <div class="grid">
  <section class="card">
@@ -71,6 +85,15 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
  </aside>
 </div>
 <section class="card sec"><h2>Strategies for this coin</h2><div id="strat" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0 12px"></div></section>
+<section class="card sec" id="tracker"><h2>Signal tracker</h2>
+<p class="meta" id="trkmeta" style="margin:0"></p>
+<div class="trk-sb" id="trksb"></div>
+<h3 style="font:700 17px Archivo;margin:0 0 4px">Daily result</h3><p class="meta" style="margin:0 0 6px">Closed paper trades per day, each scored as 1,000 € at 2x.</p>
+<div class="days" id="trkdays"></div>
+<h3 style="font:700 17px Archivo;margin:0 0 8px">Every Enter now signal</h3>
+<div class="chips" id="trkf"><button data-f="all" class="on">All</button><button data-f="open">Open</button><button data-f="closed">Closed</button><button data-f="trend">Trend + dip</button><button data-f="f44">Fib · 4h candle</button><button data-f="f41">Fib · 1h candle</button><button data-f="warn">With ⚠</button><button data-f="clean">No ⚠</button></div>
+<div id="trklist"></div><button class="btn" id="trkmore" style="margin-top:10px;display:none">Show more</button>
+</section>
 <section class="card sec" id="journal"><h2>Trade journal</h2>
 <p class="meta" style="margin:0 0 6px">Saved in this browser on this device. Export a CSV to back it up or move it to another device.</p>
 <div class="kp" id="jstats"></div><div id="jwarn"></div>
@@ -300,6 +323,41 @@ function logFromSetup(){const r=D[cur],p=r.p;if(!p)return;document.getElementByI
  const det=document.getElementById('jadd');det.open=true;det.scrollIntoView({behavior:'smooth',block:'center'})}
 let livePx=null;
 jrender();jprices();
+
+/* ---------- signal tracker ---------- */
+const TK={data:null,f:'all',n:20};
+const grp=s=>s.kind==='trend'?'Trend + dip':/1h candle/.test(s.setup)?'4h Fib · 1h candle':'4h Fib · 4h candle';
+const EXPECT={'Trend + dip':'Backtest: 98% wins, ~6 €/day','4h Fib · 4h candle':'Backtest: 96–98% hit, best with daily trend','4h Fib · 1h candle':'Backtest: 95–98% hit, faster entries'};
+const dayKey=ts=>new Date(ts*1000).toLocaleDateString('sv-SE');
+async function loadSignals(){try{const r=await fetch('/api/signals',{cache:'no-store'});if(!r.ok)return;TK.data=await r.json();renderTracker()}catch(e){}}
+function renderTracker(){
+ const S=(TK.data&&TK.data.signals)||[];const el=document.getElementById('trksb');if(!el)return;
+ const since=TK.data&&TK.data.started?new Date(TK.data.started*1000).toLocaleDateString('de-DE'):null;
+ document.getElementById('trkmeta').textContent=S.length?`${S.length} signals since ${since} · ${TK.data.store==='github'?'saved to your GitHub repo':'⚠ saved on the server only: results reset when Render restarts (add GITHUB_TOKEN to keep them)'}${TK.data.err?' · '+TK.data.err:''}`:'No Enter now signals logged yet. Every new signal is recorded automatically and followed to its target, time exit or liquidation.';
+ const G=['Trend + dip','4h Fib · 4h candle','4h Fib · 1h candle'];
+ el.innerHTML=G.map(g=>{const a=S.filter(s=>grp(s)===g),c=a.filter(s=>s.status!=='open'),w=c.filter(s=>s.status==='target').length,tot=c.reduce((x,s)=>x+s.pnl,0),op=a.filter(s=>s.status==='open'),opl=op.reduce((x,s)=>x+s.pnl,0),lq=c.filter(s=>s.status==='liquidated').length;
+  return `<div class="sbc"><h3>${esc(g)}</h3><span class="big" style="color:${tot>=0?'var(--up)':'var(--dn)'}">${c.length?(tot>=0?'+':'')+tot.toFixed(0)+' €':'–'}</span><small style="color:var(--mute);font-size:12px">${esc(EXPECT[g])}</small>
+  <div class="row" style="margin-top:8px"><span>Win rate</span><b>${c.length?Math.round(w/c.length*100)+'% of '+c.length:'no closed trades'}</b></div>
+  <div class="row"><span>Avg per trade</span><b>${c.length?(tot/c.length>=0?'+':'')+(tot/c.length).toFixed(1)+' €':'–'}</b></div>
+  <div class="row"><span>Open now</span><b>${op.length}${op.length?` · ${opl>=0?'+':''}${opl.toFixed(0)} €`:''}</b></div>
+  <div class="row"><span>Liquidated</span><b style="color:${lq?'var(--dn)':'inherit'}">${lq}</b></div></div>`}).join('');
+ const closed=S.filter(s=>s.status!=='open'),by={};for(const s of closed){const k=dayKey(s.closed);(by[k]=by[k]||{p:0,n:0,w:0});by[k].p+=s.pnl;by[k].n++;by[k].w+=s.status==='target'}
+ const ks=Object.keys(by).sort().reverse().slice(0,14),mx=Math.max(20,...ks.map(k=>Math.abs(by[k].p)));
+ document.getElementById('trkdays').innerHTML=ks.length?ks.map(k=>{const v=by[k],pct=Math.abs(v.p)/mx*50,pos=v.p>=0;
+  return `<div class="dy"><span>${new Date(k).toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit'})}</span><div class="bar" title="${v.n} trades, ${v.w} hit target"><i style="${pos?'left:50%':'right:50%'};width:${pct}%;background:${pos?'var(--up)':'var(--dn)'}"></i><i style="left:50%;width:1px;background:var(--mute);opacity:.5"></i></div><span style="color:${pos?'var(--up)':'var(--dn)'}">${pos?'+':''}${v.p.toFixed(0)} € <small style="color:var(--mute);font-weight:400">· ${v.n}</small></span></div>`}).join(''):'<p class="meta" style="margin:0">Days appear here as soon as the first signal closes.</p>';
+ const F={all:s=>true,open:s=>s.status==='open',closed:s=>s.status!=='open',trend:s=>s.kind==='trend',f44:s=>grp(s)==='4h Fib · 4h candle',f41:s=>grp(s)==='4h Fib · 1h candle',warn:s=>s.warn&&s.warn.length,clean:s=>!s.warn||!s.warn.length}[TK.f];
+ const L=S.filter(F).sort((a,b)=>b.opened-a.opened);
+ const chip=s=>s.status==='target'?['Target hit','var(--upbg)','var(--up)']:s.status==='liquidated'?['Liquidated','var(--dnbg)','var(--dn)']:s.status==='time exit'?['Time exit','var(--bg)','var(--mute)']:['Open','var(--waitbg)','var(--wait)'];
+ const dur=s=>{const h=((s.closed||Date.now()/1000)-s.opened)/3600;return h<48?h.toFixed(h<10?1:0)+'h':(h/24).toFixed(1)+'d'};
+ document.getElementById('trklist').innerHTML=L.length?L.slice(0,TK.n).map(s=>{const [lab,bg,fg]=chip(s),d=s.side==='LONG'?1:-1,prog=Math.max(0,Math.min(100,(s.last-s.entry)/(s.tp-s.entry)*100));
+  return `<div class="sg"><div class="c1"><b>${esc(s.coin)}</b> <span style="font-size:12px;color:${d===1?'var(--up)':'var(--dn)'};font-weight:600">${esc(s.side)}</span>${s.warn&&s.warn.length?` <span title="${esc(s.warn.join(' | '))}" style="color:var(--dn)">⚠</span>`:''}<small>${esc(s.setup)} · ${new Date(s.opened*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</small></div>
+  <div class="c2"><span class="st" style="background:${bg};color:${fg}">${lab}${s.status==='open'?' · '+dur(s):' after '+dur(s)}</span><small>Entry ${fx(s.entry)} → ${s.status==='open'?'now '+fx(s.last):'exit '+fx(s.exit)} · target ${fx(s.tp)}</small>${s.status==='open'?`<div class="prog"><i style="width:${prog}%;background:var(--wait)"></i></div>`:''}</div>
+  <div class="pl" style="color:${s.pnl>=0?'var(--up)':'var(--dn)'}">${s.pnl>=0?'+':''}${s.pnl.toFixed(1)} €<small>${s.pnl_pct>=0?'+':''}${s.pnl_pct.toFixed(2)}% · worst ${(-s.worst).toFixed(1)}%</small></div></div>`}).join(''):'<p class="meta" style="margin:10px 0 0">Nothing here for this filter yet.</p>';
+ document.getElementById('trkmore').style.display=L.length>TK.n?'inline-flex':'none';
+}
+document.getElementById('trkf').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;document.querySelectorAll('#trkf button').forEach(x=>x.classList.toggle('on',x===b));TK.f=b.dataset.f;TK.n=20;renderTracker()});
+document.getElementById('trkmore').addEventListener('click',()=>{TK.n+=20;renderTracker()});
+loadSignals();setInterval(loadSignals,60000);
 
 let start=0,hadTf=false;try{const s=JSON.parse(sessionStorage.getItem('sel')||'null');if(s){const i=D.findIndex(r=>r.base===s.b);if(i>=0)start=i;if(s.tf){hadTf=true;tf=s.tf;document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.t===tf))}}}catch(e){}
 pick(start,hadTf);live();
