@@ -85,7 +85,7 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
   <section class="card sec" id="hist"></section>
  </aside>
 </div>
-<section class="card sec"><h2>Strategies for this coin</h2><div id="strat" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0 12px"></div></section>
+<section class="card sec"><h2>All 5 strategies for this coin</h2><p class="meta" style="margin:-4px 0 6px">✓ condition met · ✗ not met · → what has to happen next. Ranked by the 300-day backtest.</p><div id="strat" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:0 12px"></div></section>
 <section class="card sec" id="tracker"><h2>Signal tracker</h2>
 <p class="meta" id="trkmeta" style="margin:0"></p>
 <div id="trkcombo"></div><div class="trk-sb" id="trksb"></div>
@@ -163,8 +163,8 @@ function build(){
   timeScale:{borderColor:C.rule,timeVisible:true,secondsVisible:false,rightOffset:4,tickMarkFormatter:(tm,ty)=>{const d=new Date(tm*1000);return ty<=1?d.toLocaleDateString('de-DE',{month:'short',year:ty===0?'numeric':undefined}):ty===2?d.toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit'}):d.toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'})}},
   localization:{timeFormatter:t=>new Date(t*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}});
  cs=chart.addCandlestickSeries({upColor:C.up,downColor:C.dn,wickUpColor:C.up,wickDownColor:C.dn,borderVisible:false});
- e20s=chart.addLineSeries({color:'#3a86d6',lineWidth:1.5,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
- e50s=chart.addLineSeries({color:'#c08a1c',lineWidth:1.5,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false});
+ e20s=chart.addLineSeries({color:'#3a86d6',lineWidth:1.5,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null});
+ e50s=chart.addLineSeries({color:'#c08a1c',lineWidth:1.5,priceLineVisible:false,lastValueVisible:false,crosshairMarkerVisible:false,autoscaleInfoProvider:()=>null});
  chart.subscribeCrosshairMove(p=>{const o=document.getElementById('ohlc');const d=p&&p.seriesData&&p.seriesData.get(cs);
   if(!d){o.textContent=legend();return}const ch=(d.close-d.open)/d.open*100;o.textContent=`O ${fx(d.open)}  H ${fx(d.high)}  L ${fx(d.low)}  C ${fx(d.close)}  ${ch>=0?'+':''}${ch.toFixed(2)}%`});
  built=matchMedia('(prefers-color-scheme: dark)').matches+'|'+document.documentElement.dataset.theme;
@@ -182,7 +182,7 @@ function draw(fit=true){
  if(show_.fib){
   const all=[[F.full['0.0']??F.full['0'],'0',2],[F.levels['0.236'],'0.236',0],[F.levels['0.382'],'0.382',0],[F.levels['0.5'],'0.5',1],[F.levels['0.618'],'0.618',1],[F.levels['0.786'],'0.786',0],[F.full['1.0']??F.full['1'],'1',2]];
   for(const [v,k,g] of all)add({price:v,color:g===1?C.ink:C.mute,lineWidth:g===1?1.5:1,lineStyle:g===2?LS.Solid:g===1?LS.Dashed:LS.Dotted,axisLabelVisible:true,title:k});
-  for(const [k,v] of Object.entries(F.ext))add({price:v,color:C.up,lineWidth:1,lineStyle:LS.SparseDotted,axisLabelVisible:true,title:k});
+  for(const [k,v] of Object.entries(F.ext))add({price:v,color:C.up,lineWidth:1,lineStyle:LS.SparseDotted,axisLabelVisible:false,title:''});
  }
  if(show_.mtf)for(const o of ['1h','4h','1d']){if(o===tf)continue;const G=r.fibs[o];for(const k of ['0.382','0.5','0.618'])add({price:G.levels[k],color:C.wait,lineWidth:1,lineStyle:LS.Dotted,axisLabelVisible:true,title:`${o} ${k}`})}
  try{const ts=new Set(c.map(k=>k[0]));const mk=[];
@@ -197,10 +197,11 @@ function draw(fit=true){
    if(r.state==='enter'){add({price:r.p.entry,color:C.ink,lineWidth:2,lineStyle:LS.Solid,axisLabelVisible:true,title:L?'Enter long':'Enter short'});
     add({price:r.p.tp,color:C.up,lineWidth:2,lineStyle:LS.Solid,axisLabelVisible:true,title:'TP +1.2%'})}}
   if(r.p){const lq=(r.strategies.find(s=>s.key===r.p.kind)||{}).liq||(r.p.entry||r.p.lvl||r.price)*0.51;add({price:lq,color:C.dn,lineWidth:1,lineStyle:LS.LargeDashed,axisLabelVisible:true,title:'Liquidation'})}}
- cs.applyOptions({autoscaleInfoProvider:orig=>{const a=orig();if(!a||!show_.fib)return a;const ex=Object.values(F.ext);
-  a.priceRange.minValue=Math.min(a.priceRange.minValue,F.low,...(F.up?[]:ex));a.priceRange.maxValue=Math.max(a.priceRange.maxValue,F.high,...(F.up?ex:[]));return a}});
- if(fit){const n=c.length,vis={'1h':96,'4h':90,'1d':90}[tf];const i0=c.findIndex(k=>k[0]>=Math.min(F.t_hi,F.t_lo));
-  const from=Math.max(0,Math.min(n-vis,i0>=0?i0-4:n-vis));chart.timeScale().setVisibleLogicalRange({from,to:n+3})}
+ const near=[];if(r.p){for(const v of [r.p.lvl,r.p.entry,r.p.tp])if(v)near.push(v)}
+ cs.applyOptions({autoscaleInfoProvider:orig=>{const a=orig();if(!a)return a;const lo=a.priceRange.minValue,hi=a.priceRange.maxValue,span=hi-lo;
+  for(const v of near)if(v>lo-span*0.25&&v<hi+span*0.25){a.priceRange.minValue=Math.min(a.priceRange.minValue,v);a.priceRange.maxValue=Math.max(a.priceRange.maxValue,v)}
+  return a}});
+ if(fit){const n=c.length,vis={'1h':96,'4h':90,'1d':90}[tf];chart.timeScale().setVisibleLogicalRange({from:Math.max(0,n-vis),to:n+3})}
  document.getElementById('ohlc').textContent=legend();
 }
 document.getElementById('tg').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const k=b.dataset.k;
@@ -244,7 +245,15 @@ function show(){
  document.getElementById('tft').innerHTML=`<tr><th></th><th>Trend</th><th>RSI</th><th>Patterns · Fib</th></tr>`+['1d','4h','1h'].map(t=>{const p=[...r.cp[t],...r.ch[t]];return `<tr><td>${t}</td><td>${arrow(r.trend[t])}</td><td>${Math.round(r.rsi[t])}</td><td>${p.length?esc(p.join(', '))+'<br>':''}<span style="color:var(--mute)">${esc(fibPos(r.fibs[t]))}</span></td></tr>`}).join('');
  document.getElementById('notes').innerHTML=r.notes.map(n=>`<p style="margin:10px 0 0;font-size:14px;color:var(--dn)">${esc(n)}</p>`).join('');
  const LBL={trend:'4h close needed above',boll:'Lower Bollinger band',rsi:'Last 4h close',fib4h:'Fib level',fib1h:'Fib level'};
- document.getElementById('strat').innerHTML=st.length?st.map(s=>`<div class="st" style="border:2px solid ${s.rank<=3?'var(--wait)':'var(--rule)'}"><h3>#${s.rank} ${esc(s.name)}</h3><p>${esc(s.text)}</p><div class="ord"><span>${LBL[s.key]||'Level'}</span><span>${fx(s.lvl)}</span></div><div class="ord"><span>Status</span><span>${esc(ST[s.state]||s.state)}</span></div>${s.entry&&s.state==='enter'?`<div class="ord"><span>Entry (candle close)</span><span>${fx(s.entry)}</span></div><div class="ord"><span>Take profit</span><span style="color:var(--up)">${fx(s.tp)}</span></div>`:''}<div class="ord"><span>Liquidation (2x)</span><span style="color:var(--dn)">${fx(s.liq)}</span></div>${(s.warn||[]).map(w=>`<p style="color:var(--dn);margin:8px 0 0;font-weight:600">⚠ ${esc(w)}</p>`).join('')}</div>`).join(''):'<p class="meta">No setup is active for this coin right now.</p>';
+ const PILL={enter:['Enter now','var(--upbg)','var(--up)'],touched:['At level · wait for close','var(--waitbg)','var(--wait)'],waiting:['Getting close','var(--waitbg)','var(--wait)'],
+  weak:['Weak bounce · no entry','var(--bg)','var(--mute)'],missed:['Missed · window passed','var(--bg)','var(--mute)'],broken:['Level broken','var(--bg)','var(--mute)'],inactive:['Not active','var(--bg)','var(--mute)']};
+ document.getElementById('strat').innerHTML=(r.checklist||[]).map(x=>{const s=st.find(y=>y.key===x.key),[pl,pbg,pfg]=PILL[x.status]||PILL.inactive,on=x.status!=='inactive';
+  return `<div class="st" style="border:${on?'2px solid var(--wait)':'1px solid var(--rule)'};${on?'':'opacity:.92'}">
+  <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;flex-wrap:wrap"><h3 style="margin:0">#${x.rank} ${esc(x.name)} ${x.combo?'<span class="cb">Combo</span>':''}</h3><span style="font:600 12px Inter;padding:3px 9px;border-radius:99px;background:${pbg};color:${pfg};white-space:nowrap">${pl}</span></div>
+  <p style="margin:6px 0 8px;font-size:12px">Backtest: ${x.won}% won · ${x.profit>=0?'+':''}${x.profit.toLocaleString('de-DE')} € in 300 days · worst drop −${x.dd}% · close after ${x.hold} days</p>
+  <div style="font-size:14px">${x.conds.map(c=>`<div style="display:flex;gap:10px;justify-content:space-between;align-items:flex-start;padding:4px 0;border-top:1px dashed var(--rule)"><span style="min-width:0"><b style="color:${c.ok===true?'var(--up)':c.ok===false?'var(--dn)':'var(--mute)'};display:inline-block;width:16px">${c.ok===true?'✓':c.ok===false?'✗':'→'}</b>${esc(c.label)}</span><span style="flex:none;max-width:42%;text-align:right;color:var(--mute);font-variant-numeric:tabular-nums">${esc(c.value)}</span></div>`).join('')}</div>
+  ${!on?`<p style="margin:8px 0 0;font-size:13px;color:var(--mute)">${esc(x.why)}</p>`:''}
+  ${on&&s?`<div style="margin-top:8px"><div class="ord"><span>${LBL[s.key]||'Level'}</span><span>${fx(s.lvl)}</span></div>${s.entry&&s.state==='enter'?`<div class="ord"><span>Entry (candle close)</span><span>${fx(s.entry)}</span></div><div class="ord"><span>Take profit</span><span style="color:var(--up)">${fx(s.tp)}</span></div>`:''}<div class="ord"><span>Liquidation (2x)</span><span style="color:var(--dn)">${fx(s.liq)}</span></div>${(s.warn||[]).map(w=>`<p style="color:var(--dn);margin:8px 0 0;font-weight:600">⚠ ${esc(w)}</p>`).join('')}</div>`:''}</div>`}).join('');
  const m=(v,col)=>`<div class="meter"><i style="width:${Math.min(100,v*100)}%;background:${col}"></i></div>`;
  document.getElementById('hist').innerHTML=`<h2>Without a stop: what history says</h2><p style="margin:0 0 10px;font-size:14px;color:var(--mute)">Entering ${L?'long':'short'} at every hourly close over the last ${h.days} days, then waiting for +1% net.</p>
  <div class="stats"><div class="sx"><b>${Math.round(h.hit24*100)}%</b><small>hit +1% within 24h</small>${m(h.hit24,'var(--up)')}</div>
@@ -256,7 +265,7 @@ function show(){
  ${h.stuck?`<p style="margin:10px 0 0;font-size:14px">${h.stuck} entries never reached +1% and are still down up to ${h.stuck_worst.toFixed(0)}%.</p>`:''}`;
 }
 document.addEventListener('click',e=>{if(e.target&&e.target.id==='logbtn')logFromSetup()});
-function pick(i,keepTf){cur=i;const r=D[i];if(!keepTf&&r.p&&r.p.tf){tf=r.p.tf;document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.t===tf))}rail();show();draw();try{keep()}catch(e){}}
+function pick(i){cur=i;rail();show();draw(true);try{keep()}catch(e){}}
 const age=()=>{const m=Math.round((Date.now()/1000-P.ts)/60);const nx=new Date();nx.setMinutes(0,0,0);nx.setHours(nx.getHours()+1);
  document.getElementById('age').textContent=`Updated ${m<1?'just now':m<60?m+' min ago':Math.floor(m/60)+'h '+(m%60)+'m ago'} · auto-scan every ${P.every||5} min`};age();setInterval(age,30000);
 const keep=()=>{try{sessionStorage.setItem('sel',JSON.stringify({b:D[cur].base,tf}))}catch(e){}};
@@ -395,6 +404,6 @@ document.getElementById('trkd').addEventListener('click',e=>{const b=e.target.cl
 loadSignals();setInterval(loadSignals,60000);
 
 let start=0,hadTf=false;try{const s=JSON.parse(sessionStorage.getItem('sel')||'null');if(s){const i=D.findIndex(r=>r.base===s.b);if(i>=0)start=i;if(s.tf){hadTf=true;tf=s.tf;document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.t===tf))}}}catch(e){}
-pick(start,hadTf);live();
+pick(start);live();
 }
 </script>__SRC__</body></html>

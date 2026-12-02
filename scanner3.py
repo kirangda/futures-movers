@@ -365,12 +365,62 @@ def setups(V, price, dmap, vrank):
     return out
 
 
+def checklist(V, F, price, up_daily, vrank, SU):
+    """Every strategy, for every coin: each tested condition with its live value and whether it is met."""
+    df = V["4h"]; t, o, h, l, c, q = _arr(df); cs = df.c; n = len(c)
+    e20, e50, e200 = ema(cs, 20).values, ema(cs, 50).values, ema(cs, 200).values
+    r = rsi(cs).fillna(50).values
+    ma, sd = cs.rolling(20).mean().values, cs.rolling(20).std().values; lb = ma - 2 * sd
+    r24 = (c[-1] / c[-7] - 1) * 100; r72 = (c[-1] / c[-19] - 1) * 100; v24 = q[-6:].sum() / 1e6
+    pct = lambda a, b: (a / b - 1) * 100
+    vol = dict(label="24h volume at least 5M USDT", ok=v24 >= 5, value=f"{v24:.1f}M")
+    f = F["4h"]; lv = f["levels"]
+    near = min(((abs(pct(price, lv[k])), k) for k in (0.382, 0.5, 0.618)), default=(None, None))
+    rows = {
+        "trend": [dict(label="Up at least 5% in 24h", ok=r24 >= 5, value=f"{r24:+.1f}%"),
+                  dict(label="Up at least 20% in 3 days", ok=r72 >= 20, value=f"{r72:+.1f}%"),
+                  dict(label="Price above the 4h EMA20", ok=c[-1] >= e20[-1], value=f"{pct(c[-1], e20[-1]):+.1f}%"),
+                  vol,
+                  dict(label="Then: a red 4h candle (dip), and a green 4h close above where the dip started", ok=None, value="")],
+        "boll":  [dict(label="4h EMA50 above EMA200 (uptrend)", ok=e50[-1] > e200[-1], value=f"{pct(e50[-1], e200[-1]):+.1f}%"),
+                  dict(label="A 4h close below the lower Bollinger band", ok=bool(c[-1] < lb[-1] or c[-2] < lb[-2]), value=f"{pct(price, lb[-1]):+.0f}% vs band"),
+                  dict(label="Then: the next 4h candle closes green back inside the band", ok=None, value=""),
+                  vol],
+        "rsi":   [dict(label="4h RSI below 30", ok=r[-1] < 30, value=f"RSI {r[-1]:.0f}"),
+                  dict(label="Price above the 4h EMA200", ok=c[-1] > e200[-1], value=f"{pct(c[-1], e200[-1]):+.1f}%"),
+                  vol],
+        "fib4h": [dict(label="4h swing is an up-leg (low first, then high)", ok=bool(f["up"]), value="up-leg" if f["up"] else "down-leg"),
+                  dict(label="Daily trend up (close above EMA20 above EMA50)", ok=bool(up_daily), value="up" if up_daily else "not up"),
+                  dict(label="Price touches the 0.382, 0.5 or 0.618 level", ok=near[0] is not None and near[0] < 1.5,
+                       value=(f"{near[0]:.1f}% to {near[1]}" if near[0] is not None else "–")),
+                  dict(label="Then: a 4h candle wicks into it and closes back above it, green", ok=None, value=""),
+                  dict(label="Among the 40 most-traded coins (Fib lost money on smaller ones)", ok=vrank is not None and vrank <= 40, value=f"#{int(vrank)}" if vrank else "–"),
+                  vol],
+    }
+    rows["fib1h"] = [dict(x) for x in rows["fib4h"]]
+    rows["fib1h"][3] = dict(label="Then: a 1h candle wicks into it and closes back above it, green", ok=None, value="")
+    for key in rows:                                  # plain Python booleans (numpy bools break "is False")
+        for x in rows[key]:
+            if x["ok"] is not None: x["ok"] = bool(x["ok"])
+    out = []
+    for key in sorted(STRAT, key=lambda k: STRAT[k]["rank"]):
+        st = STRAT[key]; z = next((x for x in SU if x["kind"] == key), None)
+        conds = rows[key]
+        missing = [x["label"] for x in conds if x["ok"] is False]
+        if z: status, why = z["state"], ""
+        else:
+            status = "inactive"
+            why = ("Not active. Needs: " + missing[0] + ".") if missing else "All conditions met: waiting for the confirming candle."
+        out.append(dict(key=key, rank=st["rank"], name=st["name"], combo=key in ("trend", "boll", "rsi"),
+                        status=status, why=why, conds=conds, won=st["won"], profit=st["profit"], dd=st["dd"], hold=st["hold"]))
+    return out
+
+
 def chart_data(src, sym, tf, closed, n):
     """Chart series INCLUDING the still-forming candle (analysis keeps using closed candles only)."""
     with CLOCK: full = CACHE.get((src, sym, tf))
     df = full if full is not None and len(full) >= len(closed) else closed
-    df = df.tail(n + 60)
-    e20, e50 = ema(df.c, 20), ema(df.c, 50)
+    e20, e50 = ema(df.c, 20), ema(df.c, 50)          # on the full history, so the visible part is settled
     df, e20, e50 = df.tail(n), e20.tail(n), e50.tail(n)
     forming = full is not None and len(full) and float(df.t.iloc[-1]) == float(full.t.iloc[-1])
     return dict(c=df[["t", "o", "h", "l", "c"]].values.tolist(), e20=e20.tolist(), e50=e50.tolist(), forming=bool(forming))
@@ -432,6 +482,7 @@ def analyse(src, sym, base, meta):
                              full={str(r): x for r, x in f["full"].items()},
                              ext={str(r): x for r, x in f["ext"].items()}) for k, f in F.items()},
                setups=SU, primary=P0, up_daily=up_daily, vrank=meta.get("vrank"),
+               checklist=checklist(V, F, price, up_daily, meta.get("vrank"), SU),
                strategies=strategies, hist=hist,
                charts={tf: chart_data(src, sym, tf, V[tf], n) for tf, n in (("1h", 300), ("4h", 200), ("1d", 200))})
     return out
