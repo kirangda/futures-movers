@@ -153,7 +153,31 @@ def update(get_candles, now=None):
     return changed
 
 
+COMBO_KINDS = ("trend", "boll", "rsi")       # the winning combination: #1 Trend + dip, #2 Bollinger, #3 RSI oversold
+
+
+def combo(sig):
+    """Replay the combo rule on the logged signals: take the first #1-#3 'Enter now', then ignore every new
+    signal until that trade has closed (target, time exit or liquidation). Same rule as the +2,852 EUR backtest.
+    Signals arriving in the same scan are taken in rank order (Trend + dip first)."""
+    RANKS = {"trend": 1, "boll": 2, "rsi": 3}
+    cand = sorted((s for s in sig if s.get("kind") in COMBO_KINDS), key=lambda s: (s["opened"], RANKS[s["kind"]]))
+    busy_until, taken, skipped = 0, [], []
+    for s in cand:
+        if s["opened"] < busy_until:
+            skipped.append(s["id"]); continue
+        taken.append(s["id"])
+        busy_until = s["closed"] if s["status"] != "open" else float("inf")
+    by = {s["id"]: s for s in sig}
+    T = [by[i] for i in taken]; closed = [s for s in T if s["status"] != "open"]
+    return {"taken": taken, "skipped": skipped, "trades": len(T), "closed": len(closed),
+            "wins": sum(s["status"] == "target" for s in closed), "liq": sum(s["status"] == "liquidated" for s in closed),
+            "pnl": round(sum(s["pnl"] for s in closed), 2), "open_pnl": round(sum(s["pnl"] for s in T if s["status"] == "open"), 2),
+            "open": [by[i]["coin"] for i in taken if by[i]["status"] == "open"],
+            "backtest": {"profit": 2852, "days": 300, "per_day": 9.5, "won": 94, "dd": 11}}
+
+
 def summary():
     with LOCK: sig = [dict(s) for s in SIGNALS]
     return {"signals": sig, "store": STATE["store"], "err": STATE["err"], "github": bool(GH_TOKEN),
-            "margin": MARGIN, "lev": LEV, "started": min((s["opened"] for s in sig), default=None)}
+            "margin": MARGIN, "lev": LEV, "started": min((s["opened"] for s in sig), default=None), "combo": combo(sig)}

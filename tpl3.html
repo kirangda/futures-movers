@@ -46,6 +46,7 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 .meter{height:8px;border-radius:4px;background:var(--rule);margin-top:6px;overflow:hidden}.meter i{display:block;height:100%}
 .note{font-size:13px;color:var(--mute);margin:16px 0 40px}
 .sec{margin-top:16px}
+.cb{display:inline-block;font:700 10px Inter;letter-spacing:.02em;padding:2px 6px;border-radius:99px;background:var(--ink);color:var(--bg);vertical-align:1px}
 .trk-sb{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:12px 0 18px}
 .sbc{background:var(--bg);border-radius:14px;padding:14px 16px}.sbc h3{margin:0 0 2px;font:700 15px Archivo}.sbc .big{font:800 28px Archivo;display:block;margin:4px 0 2px}
 .sbc .row{display:flex;justify-content:space-between;font-size:13px;color:var(--mute);padding:3px 0;border-top:1px solid var(--rule)}.sbc .row b{color:var(--ink);font-weight:600}
@@ -87,11 +88,11 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 <section class="card sec"><h2>Strategies for this coin</h2><div id="strat" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:0 12px"></div></section>
 <section class="card sec" id="tracker"><h2>Signal tracker</h2>
 <p class="meta" id="trkmeta" style="margin:0"></p>
-<div class="trk-sb" id="trksb"></div>
-<h3 style="font:700 17px Archivo;margin:0 0 4px">Daily result</h3><p class="meta" style="margin:0 0 6px">Closed paper trades per day, each scored as 1,000 € at 2x.</p>
+<div id="trkcombo"></div><div class="trk-sb" id="trksb"></div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h3 style="font:700 17px Archivo;margin:0">Daily result</h3><div class="chips" id="trkd" style="margin:0"><button data-d="combo" class="on">Combo</button><button data-d="all">All signals</button></div></div><p class="meta" style="margin:4px 0 6px" id="trkdnote">Combo trades closed per day (one trade at a time, #1–#3), each 1,000 € at 2x.</p>
 <div class="days" id="trkdays"></div>
 <h3 style="font:700 17px Archivo;margin:0 0 8px">Every Enter now signal</h3>
-<div class="chips" id="trkf"><button data-f="all" class="on">All</button><button data-f="open">Open</button><button data-f="closed">Closed</button><button data-f="g1">Trend + dip</button><button data-f="g2">Bollinger</button><button data-f="g3">RSI</button><button data-f="g4">Fib · 4h</button><button data-f="g5">Fib · 1h</button><button data-f="warn">With ⚠</button><button data-f="clean">No ⚠</button></div>
+<div class="chips" id="trkf"><button data-f="all" class="on">All</button><button data-f="combo">Combo ✓</button><button data-f="open">Open</button><button data-f="closed">Closed</button><button data-f="g1">Trend + dip</button><button data-f="g2">Bollinger</button><button data-f="g3">RSI</button><button data-f="g4">Fib · 4h</button><button data-f="g5">Fib · 1h</button><button data-f="warn">With ⚠</button><button data-f="clean">No ⚠</button></div>
 <div id="trklist"></div><button class="btn" id="trkmore" style="margin-top:10px;display:none">Show more</button>
 </section>
 <section class="card sec" id="journal"><h2>Trade journal</h2>
@@ -119,6 +120,7 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 <script>
 {
 const P=__DATA__,D=P.results;
+const COMBO=['trend','boll','rsi'];const isCombo=p=>!!p&&COMBO.includes(p.kind);
 const ST={enter:'Enter now',touched:'At level · wait for close',waiting:'Waiting',missed:'Missed · entry window passed',weak:'Weak bounce · no entry',broken:'Level broken'};
 function prep(){for(const r of D){const p=r.primary;if(p&&p.side)r.dir=p.side;const d=r.dir==='LONG'?1:-1;r.p=p;r.state=p?p.state:'none';r.wait=p?(p.state==='enter'?p.entry:(p.lvl||r.price)):r.price;r.tp=p&&p.tp?p.tp:r.wait*(1+d*(P.tp||0.012))}
  D.sort((a,b)=>(b.state==='enter')-(a.state==='enter'))}
@@ -129,7 +131,7 @@ const pc=(x,d=1)=>(x>=0?'+':'')+(x*100).toFixed(d)+'%';
 const vol=v=>v>=1e9?(v/1e9).toFixed(1)+'B':(v/1e6).toFixed(0)+'M';
 let cur=0,tf='4h';const sv=document.getElementById('sv');
 document.getElementById('meta').textContent=`KuCoin ${P.src==='futures'?'USDT-M futures':'spot prices (futures API not reachable yet)'} · snapshot ${P.tstr} · ${D.length} coins · 24h change and volume`;
-function rail(){document.getElementById('rail').innerHTML=D.map((r,i)=>{const L=r.dir==='LONG';return `<button class="mv${i===cur?' on':''}" data-i="${i}"><b>${esc(r.base)}</b><span class="c" style="color:${r.chg>=0?'var(--up)':'var(--dn)'}">${pc(r.chg)}</span><span class="pill ${L?'pu':'pd'}">${L?'▲ Up':'▼ Down'} · ${esc(r.conf)}</span><small style="display:block;font-size:12px;margin-top:6px;font-weight:600;color:${r.state==='enter'?(L?'var(--up)':'var(--dn)'):r.state==='touched'?'var(--wait)':'var(--mute)'}">${r.state==='enter'?'● ':''}${esc(ST[r.state]||'No setup')}${r.p&&r.p.warn&&r.p.warn.length?' ⚠':''}${r.state==='waiting'&&r.p?' · '+r.p.dist.toFixed(1)+'%':''}</small><small style="display:block;color:var(--mute);font-size:12px">Vol ${vol(r.vol)}</small></button>`}).join('')}
+function rail(){document.getElementById('rail').innerHTML=D.map((r,i)=>{const L=r.dir==='LONG';return `<button class="mv${i===cur?' on':''}" data-i="${i}"><b>${esc(r.base)}</b><span class="c" style="color:${r.chg>=0?'var(--up)':'var(--dn)'}">${pc(r.chg)}</span><span class="pill ${L?'pu':'pd'}">${L?'▲ Up':'▼ Down'} · ${esc(r.conf)}</span><small style="display:block;font-size:12px;margin-top:6px;font-weight:600;color:${r.state==='enter'?(L?'var(--up)':'var(--dn)'):r.state==='touched'?'var(--wait)':'var(--mute)'}">${isCombo(r.p)?'<span class="cb">Combo</span> ':''}${r.state==='enter'?'● ':''}${esc(ST[r.state]||'No setup')}${r.p&&r.p.warn&&r.p.warn.length?' ⚠':''}${r.state==='waiting'&&r.p?' · '+r.p.dist.toFixed(1)+'%':''}</small><small style="display:block;color:var(--mute);font-size:12px">Vol ${vol(r.vol)}</small></button>`}).join('')}
 function drawSvg(){
  const r=D[cur],ch=r.charts[tf],c=ch.c,f=r.fibs[tf],W=sv.clientWidth,H=sv.clientHeight,nar=W<520,pl=4,pr=nar?62:84,pt=10,pb=14;
  const L=r.dir==='LONG';const ld=[];const lines=[r.price,r.wait,r.tp,...ld.map(o=>o.px)];
@@ -232,9 +234,12 @@ function show(){
        broken:()=>`Price closed below the 0.786 level; this swing's setup is off.`}};
  const fam=p?(p.kind==='fib4h'||p.kind==='fib1h'?'fib':p.kind):null;
  const msg=!p?'No setup for this coin right now.':p.state==='missed'?gone:((MSG[fam]||{})[p.state]||(()=>'Watching this setup.'))();
- const W=(p&&p.warn)||[];
+ const W=((p&&p.warn)||[]).slice();
+ let openNow=[];try{openNow=JL.filter(x=>!x.exit).map(x=>x.coin)}catch(e){}
+ if(p&&p.state==='enter'&&openNow.length)W.unshift(`You already have a trade open (${openNow.join(', ')}). Combo rule: one trade at a time. Skip this signal until that trade closes.`);
+ if(p&&p.state==='enter'&&!isCombo(p))W.push('Not part of the combo (#1–#3). The combo made +2,852 € in testing; this setup lost money there.');
  const bg=p&&p.state==='enter'?(L?'var(--upbg)':'var(--dnbg)'):p&&(p.state==='weak'||p.state==='missed')?'var(--bg)':'var(--waitbg)',fg=p&&p.state==='enter'?(L?'var(--up)':'var(--dn)'):'var(--wait)';
- document.getElementById('ticket').innerHTML=`<div class="tk" style="grid-column:1/-1;background:${bg}"><small id="stbadge" style="color:${fg};font-weight:600">${esc(p?ST[p.state]:'No setup')}${p?' · #'+p.rank+' '+esc(p.name)+' · backtest '+p.won+'% won, '+(p.profit>=0?'+':'')+p.profit.toLocaleString('de-DE')+' € in 300 days':''}</small><span style="font-size:15px">${esc(msg)}</span>${W.map(w=>`<span style="display:block;margin-top:8px;font-size:14px;color:var(--dn);font-weight:600">⚠ ${esc(w)}</span>`).join('')}${p&&p.state==='enter'?'<button class="btn pri" id="logbtn" style="margin-top:10px">Log this trade</button>':''}</div>
+ document.getElementById('ticket').innerHTML=`<div class="tk" style="grid-column:1/-1;background:${bg}"><small id="stbadge" style="color:${fg};font-weight:600">${isCombo(p)?'<span class="cb">Combo</span> ':''}${esc(p?ST[p.state]:'No setup')}${p?' · #'+p.rank+' '+esc(p.name)+' · backtest '+p.won+'% won, '+(p.profit>=0?'+':'')+p.profit.toLocaleString('de-DE')+' € in 300 days':''}</small><span style="font-size:15px">${esc(msg)}</span>${W.map(w=>`<span style="display:block;margin-top:8px;font-size:14px;color:var(--dn);font-weight:600">⚠ ${esc(w)}</span>`).join('')}${p&&p.state==='enter'?'<button class="btn pri" id="logbtn" style="margin-top:10px">Log this trade</button>':''}</div>
  <div class="tk"><small>${p&&p.state==='enter'?'Entry':tr_?'4h close needed above':p&&p.kind==='boll'?'Lower band':p&&p.kind==='rsi'?'Last close':'Watch level'}</small><b style="color:var(--wait)">${fx(p?(p.state==='enter'?p.entry:(p.lvl||r.price)):null)}</b></div><div class="tk"><small>Target · +1.2%</small><b style="color:var(--up)">${p&&p.tp?fx(p.tp):'after entry'}</b></div><div class="tk"><small>Now · 24h <span id="live" style="color:var(--up)"></span></small><b id="nowpx">${fx(r.price)}</b> <span style="color:${r.chg>=0?'var(--up)':'var(--dn)'};font-weight:600">${pc(r.chg)}</span></div><div class="tk"><small>${p&&p.fail?'Setup off if close past':'Close by (time exit)'}</small><b style="color:var(--dn)">${p&&p.fail?fx(p.fail):p?new Date(Date.now()+p.hold*864e5).toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit'}):'–'}</b></div>`;
  document.getElementById('tft').innerHTML=`<tr><th></th><th>Trend</th><th>RSI</th><th>Patterns · Fib</th></tr>`+['1d','4h','1h'].map(t=>{const p=[...r.cp[t],...r.ch[t]];return `<tr><td>${t}</td><td>${arrow(r.trend[t])}</td><td>${Math.round(r.rsi[t])}</td><td>${p.length?esc(p.join(', '))+'<br>':''}<span style="color:var(--mute)">${esc(fibPos(r.fibs[t]))}</span></td></tr>`}).join('');
  document.getElementById('notes').innerHTML=r.notes.map(n=>`<p style="margin:10px 0 0;font-size:14px;color:var(--dn)">${esc(n)}</p>`).join('');
@@ -286,7 +291,7 @@ function checkEnters(){try{const seen=JSON.parse(localStorage.getItem('seenEnter
  for(const r of D){if(r.state==='enter'){const k=r.base+'|'+r.p.name+'|'+Math.round(r.p.entry*1e6);now[k]=1;if(!seen[k])notify(`${r.base}: enter ${r.dir.toLowerCase()} now${r.p.warn.length?' ⚠':''}`,`${r.p.name}. Entry ~${fx(r.p.entry)}, target ${fx(r.p.tp)}.${r.p.warn.length?' Warning: '+r.p.warn[0]:''}`,k)}}
  localStorage.setItem('seenEnter',JSON.stringify(Object.assign(seen,now)))}catch(e){}}
 checkEnters();
-try{Object.defineProperty(window,'__fm',{value:{D,P,get cur(){return cur},get tf(){return tf},get chart(){return chart},get series(){return cs}}})}catch(e){}
+try{Object.defineProperty(window,'__fm',{value:{D,P,get cur(){return cur},get tf(){return tf},get chart(){return chart},get series(){return cs},show:()=>show()}})}catch(e){}
 document.getElementById('rail').addEventListener('click',e=>{const b=e.target.closest('.mv');if(b)pick(+b.dataset.i)});
 document.querySelectorAll('#tabs button').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x===b));tf=b.dataset.t;draw();keep()}));
 
@@ -318,10 +323,10 @@ document.getElementById('jform').addEventListener('submit',e=>{e.preventDefault(
  const coin=g('jcoin').toUpperCase(),entry=+g('jentry'),margin=+g('jmargin'),lev=+g('jlev'),tp=+g('jtp');
  if(!coin||!(entry>0)||!(margin>0)||!(lev>0)||!(tp>0)){err.textContent='Fill in coin, entry, margin, leverage and target.';return}err.textContent='';
  JL.push({id:Date.now().toString(36),coin,sym:symOf(coin),side:g('jside'),entry,margin,lev,tp,strat:g('jstrat'),hold:+g('jhold')||5,opened:Date.now()});J.save(JL);
- document.getElementById('jadd').open=false;jrender();jprices()});
+ document.getElementById('jadd').open=false;jrender();jprices();try{show()}catch(e){}});
 document.getElementById('journal').addEventListener('click',e=>{const c=e.target.closest('[data-close]'),d=e.target.closest('[data-del]');
  if(c){const id=c.dataset.close,tr=JL.find(x=>x.id===id),inp=document.querySelector(`input[data-x="${id}"]`);const px=+(inp&&inp.value)||LIVE[tr.sym];if(!(px>0)){if(inp)inp.placeholder='enter price';return}
-  tr.exit=px;tr.closed=Date.now();tr.pnl=pnlOf(tr,px);J.save(JL);jrender()}
+  tr.exit=px;tr.closed=Date.now();tr.pnl=pnlOf(tr,px);J.save(JL);jrender();try{show()}catch(e){}}
  if(d){if(d.dataset.confirm!=='1'){d.dataset.confirm='1';d.textContent='Sure?';setTimeout(()=>{d.dataset.confirm='';d.textContent='✕'},3000);return}JL=JL.filter(x=>x.id!==d.dataset.del);J.save(JL);jrender()}});
 async function jprices(){const syms=[...new Set(JL.filter(x=>!x.exit).map(x=>x.sym))];
  for(const s of syms){try{const j=await (await fetch('/api/price?sym='+encodeURIComponent(s),{cache:'no-store'})).json();if(j.price){LIVE[s]=j.price;
@@ -342,7 +347,7 @@ let livePx=null;
 jrender();jprices();
 
 /* ---------- signal tracker ---------- */
-const TK={data:null,f:'all',n:20};
+const TK={data:null,f:'all',n:20,d:'combo'};
 const grp=s=>s.kind==='trend'?'Trend + dip':s.kind==='boll'?'Bollinger reclaim':s.kind==='rsi'?'RSI oversold':(s.kind==='fib1h'||/1h candle/.test(s.setup))?'4h Fib · 1h candle':'4h Fib · 4h candle';
 const EXPECT={'Trend + dip':'#1 · backtest 99% won, +2,003 € / 300 days','Bollinger reclaim':'#2 · backtest 88% won, +915 € / 300 days','RSI oversold':'#3 · backtest 95% won, +375 € / 300 days (rare)','4h Fib · 4h candle':'#4 · backtest 91% won, −956 € (OK only on the 40 most-traded coins)','4h Fib · 1h candle':'#5 · backtest 94% won, −967 € / 300 days'};
 const dayKey=ts=>new Date(ts*1000).toLocaleDateString('sv-SE');
@@ -351,6 +356,17 @@ function renderTracker(){
  const S=(TK.data&&TK.data.signals)||[];const el=document.getElementById('trksb');if(!el)return;
  const since=TK.data&&TK.data.started?new Date(TK.data.started*1000).toLocaleDateString('de-DE'):null;
  document.getElementById('trkmeta').textContent=S.length?`${S.length} signals since ${since} · ${TK.data.store==='github'?'saved to your GitHub repo':'⚠ saved on the server only: results reset when Render restarts (add GITHUB_TOKEN to keep them)'}${TK.data.err?' · '+TK.data.err:''}`:'No Enter now signals logged yet. Every new signal is recorded automatically and followed to its target, time exit or liquidation.';
+ const CB=(TK.data&&TK.data.combo)||{taken:[],skipped:[],trades:0,closed:0,wins:0,liq:0,pnl:0,open_pnl:0,open:[],backtest:{profit:2852,days:300,per_day:9.5,won:94,dd:11}};
+ const TKN=new Set(CB.taken),SKP=new Set(CB.skipped);
+ const cdays=S.length?Math.max(1,(Date.now()/1000-Math.min(...S.map(s=>s.opened)))/86400):0,bt=CB.backtest,cpd=cdays?CB.pnl/cdays:0;
+ document.getElementById('trkcombo').innerHTML=`<div class="sbc" style="background:var(--ink);color:var(--bg);margin:12px 0 0"><div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:baseline"><h3 style="font:800 18px Archivo">Combo · #1 Trend + dip + #2 Bollinger + #3 RSI, one trade at a time</h3><span style="font-size:12px;opacity:.75">Backtest: +${bt.profit.toLocaleString('de-DE')} € in ${bt.days} days (${bt.per_day} €/day), ${bt.won}% won, worst drop −${bt.dd}%</span></div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin-top:10px">
+  <div><small style="opacity:.7">Live result</small><b style="display:block;font:800 26px Archivo;color:${CB.pnl>=0?'#3fcf8e':'#ff6b55'}">${CB.closed?(CB.pnl>=0?'+':'')+CB.pnl.toFixed(0)+' €':'–'}</b></div>
+  <div><small style="opacity:.7">Per day (live / backtest)</small><b style="display:block;font:800 20px Archivo">${CB.closed?(cpd>=0?'+':'')+cpd.toFixed(1):'–'} / ${bt.per_day}</b></div>
+  <div><small style="opacity:.7">Won</small><b style="display:block;font:800 20px Archivo">${CB.closed?Math.round(CB.wins/CB.closed*100)+'% of '+CB.closed:'–'}</b></div>
+  <div><small style="opacity:.7">Open now</small><b style="display:block;font:800 20px Archivo">${CB.open.length?esc(CB.open.join(', '))+' · '+(CB.open_pnl>=0?'+':'')+CB.open_pnl.toFixed(0)+' €':'none'}</b></div>
+  <div><small style="opacity:.7">Liquidated</small><b style="display:block;font:800 20px Archivo;color:${CB.liq?'#ff6b55':'inherit'}">${CB.liq}</b></div></div>
+  <small style="display:block;margin-top:8px;opacity:.7">${CB.trades} combo trades taken, ${CB.skipped.length} signals skipped because a trade was already open.</small></div>`;
  const G=['Trend + dip','Bollinger reclaim','RSI oversold','4h Fib · 4h candle','4h Fib · 1h candle'];
  el.innerHTML=G.map(g=>{const a=S.filter(s=>grp(s)===g),c=a.filter(s=>s.status!=='open'),w=c.filter(s=>s.status==='target').length,tot=c.reduce((x,s)=>x+s.pnl,0),op=a.filter(s=>s.status==='open'),opl=op.reduce((x,s)=>x+s.pnl,0),lq=c.filter(s=>s.status==='liquidated').length;
   return `<div class="sbc"><h3>${esc(g)}</h3><span class="big" style="color:${tot>=0?'var(--up)':'var(--dn)'}">${c.length?(tot>=0?'+':'')+tot.toFixed(0)+' €':'–'}</span><small style="color:var(--mute);font-size:12px">${esc(EXPECT[g])}</small>
@@ -358,22 +374,24 @@ function renderTracker(){
   <div class="row"><span>Avg per trade</span><b>${c.length?(tot/c.length>=0?'+':'')+(tot/c.length).toFixed(1)+' €':'–'}</b></div>
   <div class="row"><span>Open now</span><b>${op.length}${op.length?` · ${opl>=0?'+':''}${opl.toFixed(0)} €`:''}</b></div>
   <div class="row"><span>Liquidated</span><b style="color:${lq?'var(--dn)':'inherit'}">${lq}</b></div></div>`}).join('');
- const closed=S.filter(s=>s.status!=='open'),by={};for(const s of closed){const k=dayKey(s.closed);(by[k]=by[k]||{p:0,n:0,w:0});by[k].p+=s.pnl;by[k].n++;by[k].w+=s.status==='target'}
+ const closed=S.filter(s=>s.status!=='open'&&(TK.d==='all'||TKN.has(s.id))),by={};
+ document.getElementById('trkdnote').textContent=TK.d==='combo'?'Combo trades closed per day (one trade at a time, #1–#3), each 1,000 € at 2x.':'Every signal closed per day, each scored on its own as 1,000 € at 2x.';for(const s of closed){const k=dayKey(s.closed);(by[k]=by[k]||{p:0,n:0,w:0});by[k].p+=s.pnl;by[k].n++;by[k].w+=s.status==='target'}
  const ks=Object.keys(by).sort().reverse().slice(0,14),mx=Math.max(20,...ks.map(k=>Math.abs(by[k].p)));
  document.getElementById('trkdays').innerHTML=ks.length?ks.map(k=>{const v=by[k],pct=Math.abs(v.p)/mx*50,pos=v.p>=0;
   return `<div class="dy"><span>${new Date(k).toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit'})}</span><div class="bar" title="${v.n} trades, ${v.w} hit target"><i style="${pos?'left:50%':'right:50%'};width:${pct}%;background:${pos?'var(--up)':'var(--dn)'}"></i><i style="left:50%;width:1px;background:var(--mute);opacity:.5"></i></div><span style="color:${pos?'var(--up)':'var(--dn)'}">${pos?'+':''}${v.p.toFixed(0)} € <small style="color:var(--mute);font-weight:400">· ${v.n}</small></span></div>`}).join(''):'<p class="meta" style="margin:0">Days appear here as soon as the first signal closes.</p>';
- const F={all:s=>true,open:s=>s.status==='open',closed:s=>s.status!=='open',g1:s=>grp(s)==='Trend + dip',g2:s=>grp(s)==='Bollinger reclaim',g3:s=>grp(s)==='RSI oversold',g4:s=>grp(s)==='4h Fib · 4h candle',g5:s=>grp(s)==='4h Fib · 1h candle',warn:s=>s.warn&&s.warn.length,clean:s=>!s.warn||!s.warn.length}[TK.f];
+ const F={all:s=>true,combo:s=>TKN.has(s.id),open:s=>s.status==='open',closed:s=>s.status!=='open',g1:s=>grp(s)==='Trend + dip',g2:s=>grp(s)==='Bollinger reclaim',g3:s=>grp(s)==='RSI oversold',g4:s=>grp(s)==='4h Fib · 4h candle',g5:s=>grp(s)==='4h Fib · 1h candle',warn:s=>s.warn&&s.warn.length,clean:s=>!s.warn||!s.warn.length}[TK.f];
  const L=S.filter(F).sort((a,b)=>b.opened-a.opened);
  const chip=s=>s.status==='target'?['Target hit','var(--upbg)','var(--up)']:s.status==='liquidated'?['Liquidated','var(--dnbg)','var(--dn)']:s.status==='time exit'?['Time exit','var(--bg)','var(--mute)']:['Open','var(--waitbg)','var(--wait)'];
  const dur=s=>{const h=((s.closed||Date.now()/1000)-s.opened)/3600;return h<48?h.toFixed(h<10?1:0)+'h':(h/24).toFixed(1)+'d'};
  document.getElementById('trklist').innerHTML=L.length?L.slice(0,TK.n).map(s=>{const [lab,bg,fg]=chip(s),d=s.side==='LONG'?1:-1,prog=Math.max(0,Math.min(100,(s.last-s.entry)/(s.tp-s.entry)*100));
-  return `<div class="sg"><div class="c1"><b>${esc(s.coin)}</b> <span style="font-size:12px;color:${d===1?'var(--up)':'var(--dn)'};font-weight:600">${esc(s.side)}</span>${s.warn&&s.warn.length?` <span title="${esc(s.warn.join(' | '))}" style="color:var(--dn)">⚠</span>`:''}<small>${esc(s.setup)} · ${new Date(s.opened*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</small></div>
+  return `<div class="sg"><div class="c1">${TKN.has(s.id)?'<span class="cb">Combo ✓</span> ':SKP.has(s.id)?'<span class="cb" style="background:var(--rule);color:var(--mute)">skipped: trade open</span> ':''}<b>${esc(s.coin)}</b> <span style="font-size:12px;color:${d===1?'var(--up)':'var(--dn)'};font-weight:600">${esc(s.side)}</span>${s.warn&&s.warn.length?` <span title="${esc(s.warn.join(' | '))}" style="color:var(--dn)">⚠</span>`:''}<small>${esc(s.setup)} · ${new Date(s.opened*1000).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})}</small></div>
   <div class="c2"><span class="st" style="background:${bg};color:${fg}">${lab}${s.status==='open'?' · '+dur(s):' after '+dur(s)}</span><small>Entry ${fx(s.entry)} → ${s.status==='open'?'now '+fx(s.last):'exit '+fx(s.exit)} · target ${fx(s.tp)}</small>${s.status==='open'?`<div class="prog"><i style="width:${prog}%;background:var(--wait)"></i></div>`:''}</div>
   <div class="pl" style="color:${s.pnl>=0?'var(--up)':'var(--dn)'}">${s.pnl>=0?'+':''}${s.pnl.toFixed(1)} €<small>${s.pnl_pct>=0?'+':''}${s.pnl_pct.toFixed(2)}% · worst ${(-s.worst).toFixed(1)}%</small></div></div>`}).join(''):'<p class="meta" style="margin:10px 0 0">Nothing here for this filter yet.</p>';
  document.getElementById('trkmore').style.display=L.length>TK.n?'inline-flex':'none';
 }
 document.getElementById('trkf').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;document.querySelectorAll('#trkf button').forEach(x=>x.classList.toggle('on',x===b));TK.f=b.dataset.f;TK.n=20;renderTracker()});
 document.getElementById('trkmore').addEventListener('click',()=>{TK.n+=20;renderTracker()});
+document.getElementById('trkd').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;document.querySelectorAll('#trkd button').forEach(x=>x.classList.toggle('on',x===b));TK.d=b.dataset.d;renderTracker()});
 loadSignals();setInterval(loadSignals,60000);
 
 let start=0,hadTf=false;try{const s=JSON.parse(sessionStorage.getItem('sel')||'null');if(s){const i=D.findIndex(r=>r.base===s.b);if(i>=0)start=i;if(s.tf){hadTf=true;tf=s.tf;document.querySelectorAll('#tabs button').forEach(x=>x.classList.toggle('on',x.dataset.t===tf))}}}catch(e){}
