@@ -194,6 +194,24 @@ def price(sym: str = Query(..., max_length=30)):
 def health(): return {"ok": True}
 
 
+@app.get("/api/telegram-chat")
+def telegram_chat():
+    """Setup helper: after TELEGRAM_TOKEN is set and you've sent your bot a message, this shows your chat id."""
+    if not TG_TOKEN: return {"ok": False, "msg": "Set TELEGRAM_TOKEN in Render first, then send your bot any message and reload this page."}
+    try:
+        j = requests.get(f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates", timeout=10).json()
+    except Exception as e:
+        return {"ok": False, "msg": f"Telegram not reachable: {type(e).__name__}"}
+    if not j.get("ok"): return {"ok": False, "msg": "Telegram rejected the token: " + str(j.get("description"))}
+    chats = {}
+    for u in j.get("result", []):
+        m = u.get("message") or u.get("channel_post") or {}
+        c = m.get("chat") or {}
+        if c.get("id"): chats[c["id"]] = c.get("first_name") or c.get("title") or c.get("username") or ""
+    if not chats: return {"ok": False, "msg": "No messages yet. Open your bot in Telegram, press Start or send 'hi', then reload this page."}
+    return {"ok": True, "set_TELEGRAM_CHAT_ID_to": [dict(chat_id=k, name=v) for k, v in chats.items()]}
+
+
 @app.post("/api/test-notify")
 def test_notify():
     if not (NTFY_TOPIC or (TG_TOKEN and TG_CHAT)): return {"ok": False, "msg": "No NTFY_TOPIC or TELEGRAM_TOKEN/TELEGRAM_CHAT_ID set on the server."}
