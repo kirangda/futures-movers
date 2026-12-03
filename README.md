@@ -28,7 +28,7 @@ Uses only KuCoin's public market data (no API keys).
 
 ## Phone notifications (work even when the app is closed)
 The server sends a push when any coin turns to "Enter now" (warnings included).
-- **ntfy (easiest):** install the ntfy app, subscribe to a long random topic name, and set `NTFY_TOPIC` to the same name in Render → Environment.
+- **ntfy (easiest):** install the ntfy app, subscribe to a long random topic name, and set `NTFY_TOPIC` to the same name in Render → Environment. If alerts fail with `ntfy 429` (Render's shared IP hit ntfy's free limit), create a free ntfy.sh account, make an access token, and add it as `NTFY_TOKEN`.
 - **Telegram:** create a bot with @BotFather, then set `TELEGRAM_TOKEN` and `TELEGRAM_CHAT_ID`.
 On Render the app pings itself every 10 minutes (via `RENDER_EXTERNAL_URL`) so scans and alerts keep running while the app is closed.
 Keep the topic name private: anyone who knows it can read the alerts.

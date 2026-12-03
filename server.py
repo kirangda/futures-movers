@@ -13,6 +13,7 @@ TZ = ZoneInfo(os.getenv("TZ_NAME", "Europe/Berlin"))
 TPL = open(os.path.join(os.path.dirname(__file__), "tpl3.html"), encoding="utf-8").read()
 STATE = {"data": None, "running": False, "err": None, "started": 0}
 NTFY_TOPIC = os.getenv("NTFY_TOPIC", "").strip()
+NTFY_TOKEN = os.getenv("NTFY_TOKEN", "").strip()          # optional: ntfy account token -> per-account limits instead of shared-IP limits
 TG_TOKEN, TG_CHAT = os.getenv("TELEGRAM_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
 APP_URL = os.getenv("RENDER_EXTERNAL_URL", os.getenv("APP_URL", "")).rstrip("/")
 SEEN = set()       # setups already notified
@@ -53,13 +54,21 @@ def push(title, body, tags=""):
     if not (NTFY_TOPIC or (TG_TOKEN and TG_CHAT)): return None
     ok, info = None, []
     if NTFY_TOPIC:
-        try:
-            msg = {"topic": NTFY_TOPIC, "title": title, "message": body, "priority": 4,
-                   "tags": [t for t in tags.split(",") if t]}
-            if APP_URL: msg["click"] = APP_URL
-            r = requests.post("https://ntfy.sh/", json=msg, timeout=10)
-            ok = r.status_code == 200; info.append(f"ntfy {r.status_code}")
-        except Exception as e: ok = False; info.append(f"ntfy error {type(e).__name__}")
+        msg = {"topic": NTFY_TOPIC, "title": title, "message": body, "priority": 4,
+               "tags": [t for t in tags.split(",") if t]}
+        if APP_URL: msg["click"] = APP_URL
+        hdr = {"Authorization": f"Bearer {NTFY_TOKEN}"} if NTFY_TOKEN else {}
+        ok = False; last = ""
+        for attempt in range(4):                       # retry on rate limits (429) and temporary server errors
+            try:
+                r = requests.post("https://ntfy.sh/", json=msg, headers=hdr, timeout=10)
+                if r.status_code == 200: ok = True; last = "ntfy 200"; break
+                last = f"ntfy {r.status_code}: {r.text.strip()[:120]}"
+                if r.status_code not in (429, 500, 502, 503, 504): break
+            except Exception as e:
+                last = f"ntfy error {type(e).__name__}"
+            time.sleep(3 * (attempt + 1))
+        info.append(last + (f" (after {attempt + 1} tries)" if attempt else ""))
     if TG_TOKEN and TG_CHAT:
         try:
             r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", timeout=10,
@@ -82,7 +91,7 @@ def push_new_entries(d):
             if key in SEEN: continue
             SEEN.add(key); changed = True
             side = z.get("side", r["dir"])
-            body = f"{z['name']} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} (+1.2%) · close by {z.get('hold', 5)} days"
+            body = f"{z['name']} · {side} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} ({'+' if side == 'LONG' else '−'}1.2%) · close by {z.get('hold', 5)} days"
             if z.get("warn"): body += "\n⚠ " + "\n⚠ ".join(z["warn"])
             push(f"{r['base']}: enter {side.lower()} now" + (" ⚠" if z.get("warn") else ""), body,
                  "warning" if z.get("warn") else ("chart_with_upwards_trend" if side == "LONG" else "chart_with_downwards_trend"))

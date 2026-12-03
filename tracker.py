@@ -153,14 +153,14 @@ def update(get_candles, now=None):
     return changed
 
 
-COMBO_KINDS = ("trend", "boll", "rsi")       # the winning combination: #1 Trend + dip, #2 Bollinger, #3 RSI oversold
+COMBO_KINDS = ("trend", "trendS")      # best bot in the 2-year test: #1 Trend + dip (long) + #2 Trend + rally (short)
 
 
 def combo(sig):
     """Replay the combo rule on the logged signals: take the first #1-#3 'Enter now', then ignore every new
-    signal until that trade has closed (target, time exit or liquidation). Same rule as the +2,852 EUR backtest.
+    signal until that trade has closed (target, time exit or liquidation). Same rule as the 2-year backtest (+3,910 EUR).
     Signals arriving in the same scan are taken in rank order (Trend + dip first)."""
-    RANKS = {"trend": 1, "boll": 2, "rsi": 3}
+    RANKS = {"trend": 1, "trendS": 2}
     cand = sorted((s for s in sig if s.get("kind") in COMBO_KINDS), key=lambda s: (s["opened"], RANKS[s["kind"]]))
     busy_until, taken, skipped = 0, [], []
     for s in cand:
@@ -174,7 +174,7 @@ def combo(sig):
             "wins": sum(s["status"] == "target" for s in closed), "liq": sum(s["status"] == "liquidated" for s in closed),
             "pnl": round(sum(s["pnl"] for s in closed), 2), "open_pnl": round(sum(s["pnl"] for s in T if s["status"] == "open"), 2),
             "open": [by[i]["coin"] for i in taken if by[i]["status"] == "open"],
-            "backtest": {"profit": 2852, "days": 300, "per_day": 9.5, "won": 94, "dd": 11}}
+            "backtest": {"profit": 3910, "days": 730, "per_day": 5.4, "won": 96, "dd": 27}}
 
 
 def summary():

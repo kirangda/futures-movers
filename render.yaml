@@ -10,3 +10,5 @@ services:
         value: "1"
       - key: NTFY_TOPIC
         sync: false
+      - key: NTFY_TOKEN
+        sync: false
