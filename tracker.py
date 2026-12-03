@@ -148,7 +148,7 @@ def update(get_candles, now=None):
         if res:
             status, px, tclose = res
             move = d * (px - e) / e
-            s.update(status=status, exit=float(px), closed=min(int(tclose), int(now)),
+            s.update(status=status, exit=float(px), closed=max(int(s["opened"]), min(int(tclose), int(now))),
                      pnl_pct=round(move * 100, 3),
                      pnl=round(-MARGIN if status == "liquidated" else N * (move - FEE_RT), 2))
             changed = True
@@ -168,7 +168,8 @@ def combo(sig):
     signal until that trade has closed (target, time exit or liquidation). Same rule as the 2-year backtest (+3,910 EUR).
     Signals arriving in the same scan are taken in rank order (Trend + dip first)."""
     RANKS = {"trend": 1, "trendS": 2}
-    cand = sorted((s for s in sig if s.get("kind") in COMBO_KINDS), key=lambda s: (s["opened"], RANKS[s["kind"]]))
+    # like the backtest: signals with a warning are skipped
+    cand = sorted((s for s in sig if s.get("kind") in COMBO_KINDS and not s.get("warn")), key=lambda s: (s["opened"], RANKS[s["kind"]]))
     busy_until, taken, skipped = 0, [], []
     for s in cand:
         if s["opened"] < busy_until:

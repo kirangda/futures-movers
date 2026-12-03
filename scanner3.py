@@ -149,7 +149,7 @@ STRAT = {   # 2-year backtest, 2 Dec 2024 - 2 Dec 2026, 1,000 EUR at 2x, one tra
     "trendS": dict(rank=2, name="Trend + rally (short)",  hold=5,  won=97, profit=1125,  dd=38,  side="SHORT", note="skip coins with a warning"),
     "boll":   dict(rank=3, name="Bollinger reclaim",      hold=5,  won=89, profit=635,   dd=61,  side="LONG",  note="lost money in year 1"),
     "rsi":    dict(rank=4, name="RSI oversold",           hold=5,  won=90, profit=238,   dd=31,  side="LONG",  note="rare, lost money in year 1"),
-    "fib4h":  dict(rank=5, name="4h Fib · 4h candle",     hold=10, won=92, profit=-952,  dd=96,  side="LONG",  note="lost money in both years"),
+    "fib4h":  dict(rank=5, name="4h Fib · 4h candle",     hold=10, won=None, profit=None, dd=None, side="LONG", note="21:11 rules restored, not backtested yet"),
 }
 COMBO = ("trend", "trendS")     # best bot in the 2-year test: +3,910 EUR, both years positive, worst drop 27%
 STEP = {"1h": 3600, "4h": 14400}
@@ -318,58 +318,49 @@ def _swings(h, l, start):
     return out
 
 
-def fib_plays(V, price, dmap, vrank):
-    """Exactly the backtest: up-leg of the last 120 4h candles (ending one candle before the touch), daily trend up,
-    first touch of 0.382/0.5/0.618 per swing; a 4h candle that wicks into the level and closes back above it, green,
-    within the next 6 4h candles; cancelled if a candle closes below 0.786. Closed 4h candles only."""
-    d4 = V["4h"]
-    t, o, h, l, c, q = _arr(d4); n = len(c)
-    if n < 200: return []
-    start = max(130, n - 40)
-    sw = _swings(h, l, start - 1 - 10)
-    used, events, pending = set(), [], []
-    for i in range(start - 10, n):
-        s = sw.get(i - 1)
-        if not s or not dmap.get(int(t[i] // 86400 * 86400), False) or not _vol_ok(q, i): continue
-        H, L, sid = s; R = H - L; fail = H - 0.786 * R
-        for r in (0.382, 0.5, 0.618):
-            lvl = H - r * R
-            if (sid, r) in used or l[i] > lvl: continue
-            used.add((sid, r))
-            for k in range(i, min(n, i + 6)):
-                if c[k] < fail: break
-                if l[k] <= lvl and c[k] > lvl and c[k] > o[k]: events.append((r, lvl, fail, k, float(c[k]), float(t[k]) + 14400)); break
-            else:
-                if n - 1 - i < 6 and min(c[i:n]) >= fail: pending.append((r, lvl, fail))
-    out = []
-    nxt = (int(t[-1]) // 14400 + 2) * 14400
-    for r, lvl, fail, k, e, closed_at in events:
-        if k == n - 1:
-            row = _row("fib4h", name=f"4h Fib {r} · 4h candle", ctf="4h", r=r, lvl=lvl, fail=fail, next_close=nxt)
-            _entry_state(row, e, price, closed_at, WINDOW["4h"]); out.append(row)
-    for r, lvl, fail in pending:
-        if any(z["r"] == r for z in out): continue
-        out.append(_row("fib4h", name=f"4h Fib {r} · 4h candle", ctf="4h", r=r, lvl=lvl, fail=fail, state="touched", next_close=nxt))
-    for row in out:
-        if vrank is None or vrank > 40:
-            row["warn"].append("Fib setups lost money on smaller coins in testing (only OK on the 40 most-traded coins).")
+def fib_plays(V, F, d, price, trend1d):
+    """4h Fib · 4h candle, exactly as live on 2 Dec until 21:11: the current 4h swing (last 120 4h candles) must point the
+    coin's way (up-leg for a long, down-leg for a short; side = the coin's overall direction score). At 0.382/0.5/0.618,
+    enter when the last closed 4h candle wicks into the level and closes back past it in the trade's colour.
+    Off if any of the last 3 closes is past the 0.786 level. Daily trend against the side = warning only."""
+    out = []; f = F["4h"]
+    if (1 if f["up"] else -1) != d: return out
+    H, L = f["high"], f["low"]; R = H - L
+    fail = (H - 0.786 * R) if d == 1 else (L + 0.786 * R)
+    df = V["4h"]; o, h, l, c = df.o.values[-3:], df.h.values[-3:], df.l.values[-3:], df.c.values[-3:]
+    broken = any((x < fail) if d == 1 else (x > fail) for x in c)
+    side = "LONG" if d == 1 else "SHORT"
+    for r in (0.382, 0.5, 0.618):
+        lvl = f["levels"][r]
+        row = _row("fib4h", name=f"4h Fib {r} · 4h candle", ctf="4h", r=r, lvl=lvl, fail=fail, side=side,
+                   next_close=(int(df.t.iloc[-1]) // 14400 + 2) * 14400)
+        rej = lambda k: ((l[k] <= lvl and c[k] > lvl and c[k] > o[k]) if d == 1 else (h[k] >= lvl and c[k] < lvl and c[k] < o[k]))
+        wrong = (price < lvl) if d == 1 else (price > lvl)
+        touched = any((l[k] <= lvl) if d == 1 else (h[k] >= lvl) for k in range(3)) and (wrong or abs(price - lvl) / lvl < 0.015)
+        if broken: row.update(state="broken")
+        elif rej(-1): _entry_state(row, float(c[-1]), price, float(df.t.iloc[-1]) + 14400, WINDOW["4h"])
+        elif touched: row.update(state="touched")
+        else: row.update(state="waiting", dist=(price - lvl) / price * d * 100)
+        if trend1d != d: row["warn"].append("Daily trend does not agree with this side. In testing, trades with the daily trend were liquidated less than half as often.")
+        if side == "SHORT": row["warn"].insert(0, "Short trade: shorts can be squeezed hard. Use the safety stop.")
+        out.append(row)
     return out
 
 
 RANK = {"enter": 0, "touched": 1, "waiting": 2, "weak": 3, "missed": 3, "broken": 4}
 
 
-def setups(V, price, dmap, vrank):
+def setups(V, price, dmap, vrank, F=None, d=1, trend1d=1):
     out = []
     for z in (trend_play(V, price, 1), trend_play(V, price, -1), boll_play(V, price), rsi_play(V, price)):
         if z: out.append(z)
-    out += fib_plays(V, price, dmap, vrank)
+    if F is not None: out += fib_plays(V, F, d, price, trend1d)
     # 1) what to do now (enter > at level > waiting), 2) the strategy's backtest rank, 3) fewer warnings
     out.sort(key=lambda z: (RANK[z["state"]], z["rank"], len(z["warn"]), z.get("dist", 0) or 0))
     return out
 
 
-def checklist(V, F, price, up_daily, vrank, SU):
+def checklist(V, F, price, up_daily, vrank, SU, d=1, trend1d=1):
     """Every strategy, for every coin: each tested condition with its live value and whether it is met."""
     df = V["4h"]; t, o, h, l, c, q = _arr(df); cs = df.c; n = len(c)
     e20, e50, e200 = ema(cs, 20).values, ema(cs, 50).values, ema(cs, 200).values
@@ -398,13 +389,12 @@ def checklist(V, F, price, up_daily, vrank, SU):
         "rsi":   [dict(label="4h RSI below 30", ok=r[-1] < 30, value=f"RSI {r[-1]:.0f}"),
                   dict(label="Price above the 4h EMA200", ok=c[-1] > e200[-1], value=f"{pct(c[-1], e200[-1]):+.1f}%"),
                   vol],
-        "fib4h": [dict(label="4h swing is an up-leg (low first, then high)", ok=bool(f["up"]), value="up-leg" if f["up"] else "down-leg"),
-                  dict(label="Daily trend up (close above EMA20 above EMA50)", ok=bool(up_daily), value="up" if up_daily else "not up"),
-                  dict(label="Price touches the 0.382, 0.5 or 0.618 level", ok=near[0] is not None and near[0] < 1.5,
+        "fib4h": [dict(label=f"4h swing points the coin's way ({'up-leg' if d == 1 else 'down-leg'} for a {'long' if d == 1 else 'short'})", ok=bool(f["up"]) == (d == 1), value="up-leg" if f["up"] else "down-leg"),
+                  dict(label="Price at the 0.382, 0.5 or 0.618 level (within 1.5%)", ok=near[0] is not None and near[0] < 1.5,
                        value=(f"{near[0]:.1f}% to {near[1]}" if near[0] is not None else "–")),
-                  dict(label="Then: a 4h candle wicks into it and closes back above it, green", ok=None, value=""),
-                  dict(label="Among the 40 most-traded coins (Fib lost money on smaller ones)", ok=vrank is not None and vrank <= 40, value=f"#{int(vrank)}" if vrank else "–"),
-                  vol],
+                  dict(label="Not broken: no 4h close past the 0.786 level", ok=not any(((x < f["high"] - 0.786 * (f["high"] - f["low"])) if d == 1 else (x > f["low"] + 0.786 * (f["high"] - f["low"]))) for x in c[-3:]), value=""),
+                  dict(label=f"Then: a 4h candle wicks into it and closes back {'above it, green' if d == 1 else 'below it, red'}", ok=None, value=""),
+                  dict(label="Daily trend agrees (otherwise a warning)", ok=trend1d == d, value="agrees" if trend1d == d else "against")],
     }
     for key in rows:                                  # plain Python booleans (numpy bools break "is False")
         for x in rows[key]:
@@ -418,7 +408,7 @@ def checklist(V, F, price, up_daily, vrank, SU):
         else:
             status = "inactive"
             why = ("Not active. Needs: " + missing[0] + ".") if missing else "All conditions met: waiting for the confirming candle."
-        out.append(dict(key=key, rank=st["rank"], name=st["name"], combo=key in COMBO, side=st["side"],
+        out.append(dict(key=key, rank=st["rank"], name=st["name"], combo=key in COMBO, side=(("LONG" if d == 1 else "SHORT") if key == "fib4h" else st["side"]),
                         status=status, why=why, conds=conds, won=st["won"], profit=st["profit"], dd=st["dd"], hold=st["hold"]))
     return out
 
@@ -458,7 +448,7 @@ def analyse(src, sym, base, meta):
     conf = "Strong" if abs(sc) >= 9 else "Moderate" if abs(sc) >= 4.5 else "Weak"
 
     dmap, up_daily = daily_up_at(D["1d"])
-    SU = setups(V, price, dmap, meta.get("vrank"))
+    SU = setups(V, price, dmap, meta.get("vrank"), F, d, tr["1d"])
     P0 = SU[0] if SU else None
     liq = lambda e, side="LONG": e * (1 - (1 / LEV - 0.01)) if side == "LONG" else e * (1 + (1 / LEV - 0.01))
     TXT = {
@@ -466,15 +456,15 @@ def analyse(src, sym, base, meta):
         "trendS": lambda z: (f"Coin is falling ({z['r24']:+.0f}% in 24h, {z['r72']:+.0f}% in 3 days). Wait for a green 4h candle (the bounce), then SHORT only if a red 4h candle closes below where the bounce started."),
         "boll":  lambda z: ("Rule: a 4h candle closes below the lower Bollinger band (20, 2), then the next 4h candle closes green back inside the band, while the 4h EMA50 is above the EMA200. Enter right after that green close."),
         "rsi":   lambda z: (f"Rule: a 4h candle closes with RSI(14) below 30 while price is above the 4h EMA200. Enter right after that close. RSI now: {z['rsi']:.0f}."),
-        "fib4h": lambda z: (f"Price pulls back to the 4h Fib {z['r']} ({z['lvl']:.6g}) of an up-leg while the daily trend is up. Enter only when a 4h candle wicks into it and closes back above it, green."),
+        "fib4h": lambda z: (f"Price pulls back to the 4h Fib {z['r']} ({z['lvl']:.6g}) of the current 4h swing. Enter {z['side'].lower()} only when a 4h candle wicks into it and closes back {'above it, green' if z['side'] == 'LONG' else 'below it, red'}."),
     }
     strategies = []
     for key in sorted(STRAT, key=lambda k: STRAT[k]["rank"]):
         z = next((x for x in SU if x["kind"] == key), None)
         if not z: continue
         st = STRAT[key]
-        t = (TXT[key](z) + f" Target {'+' if st['side'] == 'LONG' else '−'}1.2%, close after {st['hold']} days if not reached. "
-             f"2-year test: {st['won']}% won, {st['profit']:+,} € on 1,000 € at 2x, worst drop {st['dd']}% ({st['note']}).")
+        t = (TXT[key](z) + f" Target {'+' if z['side'] == 'LONG' else '−'}1.2%, close after {st['hold']} days if not reached. "
+             + (f"2-year test: {st['won']}% won, {st['profit']:+,} € on 1,000 € at 2x, worst drop {st['dd']}% ({st['note']})." if st['won'] is not None else f"({st['note']})."))
         strategies.append(dict(name=z["name"], kind="confirm", key=key, rank=st["rank"], text=t, lvl=z.get("lvl") or price,
                                state=z["state"], entry=z.get("entry"), tp=z.get("tp"), size=CAPITAL * LEV,
                                liq=liq(z.get("entry") or z.get("lvl") or price, z["side"]), warn=z["warn"], side=z["side"], combo=key in COMBO))
@@ -489,7 +479,7 @@ def analyse(src, sym, base, meta):
                              full={str(r): x for r, x in f["full"].items()},
                              ext={str(r): x for r, x in f["ext"].items()}) for k, f in F.items()},
                setups=SU, primary=P0, up_daily=up_daily, vrank=meta.get("vrank"),
-               checklist=checklist(V, F, price, up_daily, meta.get("vrank"), SU),
+               checklist=checklist(V, F, price, up_daily, meta.get("vrank"), SU, d, tr["1d"]),
                strategies=strategies, hist=hist,
                charts={tf: chart_data(src, sym, tf, V[tf], n) for tf, n in (("1h", 300), ("4h", 200), ("1d", 200))})
     return out
