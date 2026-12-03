@@ -32,4 +32,4 @@ chown -R bot:bot /opt/bot; chmod 600 /opt/bot/.env
 cp /opt/bot/app/bot/futures-bot.service /etc/systemd/system/futures-bot.service
 systemctl daemon-reload; systemctl enable -q futures-bot
 echo
-echo "Done. Next: nano /opt/bot/.env   (fill in the keys), then: systemctl start futures-bot"
+echo "Done. Next: bash /opt/bot/app/bot/setkeys.sh"
