@@ -69,7 +69,7 @@ def push(title, body, tags=""):
                     mask = tp if len(tp) <= 6 else f"{tp[:3]}…{tp[-3:]}"
                     last = f"ntfy 200 · delivered to topic '{mask}' ({len(tp)} letters) · id {mid}"; break
                 last = f"ntfy {r.status_code}: {r.text.strip()[:120]}"
-                if r.status_code not in (429, 500, 502, 503, 504): break
+                if r.status_code not in (429, 500, 502, 503, 504) or "42908" in r.text or "daily" in r.text: break   # daily quota: retrying can't help
             except Exception as e:
                 last = f"ntfy error {type(e).__name__}"
             time.sleep(3 * (attempt + 1))
