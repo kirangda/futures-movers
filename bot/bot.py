@@ -122,7 +122,7 @@ def manage_exits(T):
             log("candles failed", t["sym"], e); continue
         res = None
         for ts, o, h, l, c in C:
-            if ts + 60 <= t["opened"]: continue                 # candle ended before the entry
+            if ts < t["opened"]: continue                       # minute of the entry (and earlier) holds pre-entry prices
             if ts >= t["deadline"]: break
             if (l <= t["stop"]) if d == 1 else (h >= t["stop"]): res = ("stopped", t["stop"], ts + 30); break
             if (l <= t["liq"]) if d == 1 else (h >= t["liq"]): res = ("liquidated", t["liq"], ts + 30); break
@@ -143,8 +143,8 @@ def candidates(scan):
     for r in scan.get("results", []):
         for z in r.get("setups") or []:
             if z.get("state") != "enter" or not z.get("entry") or z.get("kind") not in COMBO: continue
-            out.append((COMBO.index(z["kind"]), r, z))
-    out.sort(key=lambda x: x[0])
+            out.append(((COMBO.index(z["kind"]), r.get("spread") if r.get("spread") is not None else 1.0, -(r.get("vol") or 0)), r, z))
+    out.sort(key=lambda x: x[0])        # strategy priority, then the most liquid coin first (lowest spread, highest volume)
     return out
 
 
@@ -155,7 +155,8 @@ def skip(key, why, r, z, notify=True):
 
 def open_entries(scan, T):
     for _, r, z in candidates(scan):
-        key = f"{r['base']}|{z['name']}|{z['entry']:.8g}"
+        sid = int(z["at_close"]) if z.get("at_close") else f"{z['entry']:.8g}"
+        key = f"{r['base']}|{z['kind']}|{sid}"            # one trade per signal candle, even if the entry price is refined later
         with LOCK:
             if con.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone(): continue
         if z.get("warn"): skip(key, "⚠ " + "; ".join(z["warn"]), r, z, notify=False); continue
@@ -212,14 +213,33 @@ def commands():
                 off = u["update_id"] + 1; kv("tg_offset", off)
                 m = u.get("message") or {}
                 if str((m.get("chat") or {}).get("id")) != TG_CHAT: continue
-                c = (m.get("text") or "").strip().split()[0].split("@")[0].lower() if m.get("text") else ""
+                w = (m.get("text") or "").strip().split()
+                c = w[0].split("@")[0].lower() if w else ""
                 if c == "/status": tg(status_text())
                 elif c == "/pause": kv("paused", "1"); tg("⏸ Paused: no new trades. Open trades keep their target/stop/time limit. /resume to restart.")
                 elif c == "/resume": kv("paused", "0"); tg("▶️ Resumed: new signals will be traded again.")
                 elif c == "/balance": tg(balance_text())
-                elif c in ("/help", "/start"): tg("Commands:\n/status – account and open trades\n/pause – stop new trades\n/resume – trade again\n/balance – Kraken futures wallet")
+                elif c == "/trades": tg(trades_text())
+                elif c in ("/help", "/start"): tg("Commands:\n/status – account and open trades\n/pause – stop new trades\n/resume – trade again\n/trades – totals per strategy + last 10 trades\n/balance – Kraken futures wallet")
         except Exception as e:
             log("telegram poll", e); time.sleep(10)
+
+
+def trades_text():
+    with LOCK:
+        rows = [dict(r) for r in con.execute("SELECT * FROM trades ORDER BY opened")]
+    closed = [t for t in rows if t["status"] != "open"]
+    if not rows: return "No trades yet."
+    out = [f"All trades: {len(rows)} ({len(closed)} closed, {len(rows) - len(closed)} open)",
+           f"Total P&L (closed): {eur(sum(t['pnl'] for t in closed))} · won {sum(t['pnl'] > 0 for t in closed)}/{len(closed)}", ""]
+    for k in COMBO:
+        g = [t for t in closed if t["kind"] == k]
+        if g: out.append(f"{scanner3.STRAT[k]['name']}: {len(g)} trades, {eur(sum(t['pnl'] for t in g))}, won {sum(t['pnl'] > 0 for t in g)}")
+    out.append("\nLast 10:")
+    for t in rows[-10:][::-1]:
+        when = time.strftime("%d.%m %H:%M", time.localtime(t["opened"]))
+        out.append(f"{when} {t['coin']} {t['side'].lower()} {t['name']}: " + ("open" if t["status"] == "open" else f"{t['status']} {eur(t['pnl'])}"))
+    return "\n".join(out)
 
 
 def balance_text():
