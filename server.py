@@ -105,10 +105,13 @@ def push_new_entries(d):
             if key in SEEN: continue
             SEEN.add(key); changed = True
             side = z.get("side", r["dir"])
-            body = f"{z['name']} · {side} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} ({'+' if side == 'LONG' else '−'}1.2%) · close by {z.get('hold', 5)} days"
-            if z.get("stop"): body += f"\nSafety stop: {z['stop']:.6g} (+25%)"
+            if any(w.startswith("Night signal") for w in z.get("warn") or []): continue      # tested rules skip 23-07 entries: no alert
+            tpp = abs(z["tp"] / z["entry"] - 1) * 100
+            body = f"{z['name']} · {side} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} ({'+' if side == 'LONG' else '−'}{tpp:.3g}%) · close by {z.get('hold', 5):g} days"
+            if z.get("stop"): body += f"\nStop-loss: {z['stop']:.6g} ({abs(z['stop'] / z['entry'] - 1) * 100:.3g}% {'below' if side == 'LONG' else 'above'} entry) — set it right after entering"
+            if z.get("combo") and not z.get("warn"): body += "\nCombo ✓ (max 3 open, max 2 × 4h Fib short, max 1 × 1d Fib short, one per coin)"
             if z.get("warn"): body += "\n⚠ " + "\n⚠ ".join(z["warn"])
-            push(f"{r['base']}: enter {side.lower()} now" + (" ⚠" if z.get("warn") else ""), body,
+            push(f"{r['base']}: enter {side.lower()} now" + (" ⚠" if z.get("warn") else (" · Combo" if z.get("combo") else "")), body,
                  "warning" if z.get("warn") else ("chart_with_upwards_trend" if side == "LONG" else "chart_with_downwards_trend"))
     if changed:
         try: json.dump(sorted(SEEN)[-500:], open(SEEN_FILE, "w"))

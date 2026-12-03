@@ -193,16 +193,22 @@ def no_stop_history(h1, d):
 # one trade at a time, every trade followed on 1h candles). Rank = order the app prefers when several setups fire.
 # The live signal code below is the SAME logic as that backtest (same conditions, cooldowns and volume rule),
 # run on recent closed candles: a setup says "Enter now" when the backtest would have entered at this moment.
-STRAT = {   # Kraken Pro 3-year test (4 Dec 2023 - 3 Dec 2026), 178 EU perps (crypto, stocks, commodities), 1M USD volume rule,
-            # 1,000 EUR at 2x, every signal scored on its own with real costs (0.05% taker in, 0.02% maker at target, half the spread
-            # per market order); shorts with a -25% safety stop
-    "trend":  dict(rank=1, name="Trend + dip",            hold=5,  won=95.2, avg=5.9,  n=433,  liq=0,  side="LONG",  note="07-23 Berlin: +13.0 EUR per trade, positive all 3 years; skip ⚠"),
-    "trendS": dict(rank=2, name="Trend + rally (short)",  hold=5,  won=96.6, avg=7.6,  n=178,  liq=0,  side="SHORT", note="with the -25% safety stop (3 stops in 3 years); skip ⚠"),
-    "boll":   dict(rank=3, name="Bollinger reclaim",      hold=5,  won=87.5, avg=-5.2, n=1750, liq=0,  side="LONG",  note="lost money after costs"),
-    "rsi":    dict(rank=4, name="RSI oversold",           hold=5,  won=87.9, avg=-5.7, n=149,  liq=0,  side="LONG",  note="lost money after costs"),
-    "fib4h":  dict(rank=5, name="4h Fib · 4h candle",     hold=10, won=92.6, avg=-1.1, n=7975, liq=26, side="LONG",  note="21:11 rules, tested at 2M: lost money, 26 liquidations"),
+STRAT = {   # Kraken Pro 3-year test (4 Dec 2023 - 3 Dec 2026), EU perps, 1M USD volume rule, 1,000 EUR at 2x per trade, real costs
+            # (0.05% taker in, 0.02% maker at target, half the spread per market order, funding); entries 07-23 Berlin; checked on KuCoin data
+    "fibS1d": dict(rank=1, name="1d Fib short",           hold=10, won=53.4, avg=58.6, n=483,  liq=0,  side="SHORT", tf="1d", note="daily swing; −10% target, stop at the 0.786 level; KuCoin +56.9 EUR per trade"),
+    "trend":  dict(rank=2, name="Trend + dip",            hold=5,  won=92.7, avg=14.0, n=289,  liq=0,  side="LONG",  tf="4h", note="+2% target, −25% safety stop; KuCoin +9.1 EUR per trade; skip ⚠"),
+    "trendS": dict(rank=3, name="Trend + rally (short)",  hold=5,  won=91.5, avg=6.7,  n=129,  liq=0,  side="SHORT", tf="4h", note="−2% target, +25% safety stop; KuCoin +14.2 EUR per trade; skip ⚠"),
+    "fibS4":  dict(rank=4, name="4h Fib short v2",        hold=5,  won=69.2, avg=13.1, n=3635, liq=0,  side="SHORT", tf="4h", note="−4% target, stop at the 0.786 level; KuCoin +12.0 EUR per trade"),
+    "boll":   dict(rank=5, name="Bollinger reclaim",      hold=5,  won=87.5, avg=-5.2, n=1750, liq=0,  side="LONG",  tf="4h", note="lost money after costs"),
+    "rsi":    dict(rank=6, name="RSI oversold",           hold=5,  won=87.9, avg=-5.7, n=149,  liq=0,  side="LONG",  tf="4h", note="lost money after costs"),
+    "fib4h":  dict(rank=7, name="4h Fib · 4h candle",     hold=10, won=92.6, avg=-1.1, n=7975, liq=26, side="LONG",  tf="4h", note="21:11 rules (long + short): lost money in the 3-year test, 26 liquidations"),
 }
-COMBO = ("trend", "trendS")     # Kraken 3-year test (1M rule, -25% stop on shorts): self-trading 07-23 +2,534 EUR, 24/7 bot +2,046 EUR
+# exits per strategy: target, safety stop (fraction against the entry; "fib" = at the 0.786 level, max 25%)
+EXIT = {"fibS1d": (0.10, "fib"), "trend": (0.02, 0.25), "trendS": (0.02, 0.25), "fibS4": (0.04, "fib"),
+        "boll": (0.012, None), "rsi": (0.012, None), "fib4h": (0.012, None)}
+COMBO = ("fibS1d", "trend", "trendS", "fibS4")   # Kraken 3 years, 1,500 EUR, 500 EUR x2 per trade, max 3 open: +6,450 EUR (KuCoin 2.3 yrs +4,895 EUR)
+COMBO_LIMITS = {"fibS4": 2, "fibS1d": 1}; COMBO_SLOTS = 3
+AWAKE = (7, 23)                                  # tested entries: 07:00-23:00 Berlin only
 STEP = {"1h": 3600, "4h": 14400}
 WINDOW = {"4h": 3600}          # how long an "Enter now" stays valid after the candle that triggered it
 VOL_MIN = MIN_VOL                           # 24h turnover (USD) at the signal candle, as in the backtest
@@ -212,16 +218,24 @@ LOOKBACK = 150                              # closed 4h candles replayed to rebu
 def _row(key, **kw):
     st = STRAT[key]
     row = dict(kind=key, name=st["name"], rank=st["rank"], hold=st["hold"], won=st["won"], avg=st["avg"], n=st["n"], lq_bt=st["liq"],
-               hr=st["won"], hev=st["won"], lq=0.0, tf="4h", ctf="4h", r=None, lvl=None, fail=None, warn=[], side=st["side"],
-               combo=key in COMBO)
+               hr=st["won"], hev=st["won"], lq=0.0, tf=st.get("tf", "4h"), ctf=st.get("tf", "4h"), r=None, lvl=None, fail=None, warn=[], side=st["side"],
+               combo=key in COMBO, target_pct=EXIT[key][0] * 100)
     row.update(kw); return row
 
 
 def _entry_state(row, e, price, closed_at, window):
     """Valid only shortly after the trigger candle closed and while price is within 0.5% of the entry."""
     d = 1 if row.get("side", "LONG") == "LONG" else -1
-    row.update(state="enter", entry=e, tp=e * (1 + d * TP))
-    if d == -1: row["stop"] = e * (1 + SHORT_STOP)        # shorts only: a squeeze would otherwise liquidate
+    tp, st = EXIT.get(row["kind"], (TP, None))
+    row.update(state="enter", entry=e, tp=e * (1 + d * tp))
+    if st == "fib" and row.get("fail"):                 # stop at the 0.786 level, never more than 25% away
+        row["stop"] = e * (1 - d * min(abs(row["fail"] - e) / e, 0.25))
+    elif isinstance(st, float): row["stop"] = e * (1 - d * st)
+    elif d == -1: row["stop"] = e * (1 + SHORT_STOP)    # other shorts: +25% safety stop
+    if row["kind"] in COMBO and row.get("at_close") is not None:
+        hr = pd.Timestamp(row["at_close"], unit="s", tz="UTC").tz_convert("Europe/Berlin").hour
+        if not (AWAKE[0] <= hr < AWAKE[1]):
+            row["warn"].append("Night signal (outside 07–23 Berlin): the tested rules skip it.")
     mv = d * (price - e) / e
     if time.time() - closed_at > window or mv >= 0.005: row.update(state="missed")
     elif mv <= -0.01: row.update(state="touched")
@@ -308,6 +322,7 @@ def trend_play(V, price, d=1):
     last = ev[-1] if ev else None
     if last and last["m"] == n - 1:
         row = _row(key, lvl=float(o[last["k"]]), warn=warnf(df, n - 1), **base)
+        row["at_close"] = float(t[-1]) + 14400
         if last["strong"]: _entry_state(row, float(c[-1]), price, float(t[-1]) + 14400, WINDOW["4h"])
         else: row.update(state="weak")
         return row
@@ -399,12 +414,66 @@ def fib_plays(V, F, d, price, trend1d):
     return out
 
 
+def seven_after(ts):
+    """First 07:00 Berlin wall-clock time at or after `ts` (correct on daylight-saving change days)."""
+    loc = pd.Timestamp(ts, unit="s", tz="UTC").tz_convert("Europe/Berlin")
+    for k in (0, 1):
+        day = (loc + pd.Timedelta(days=k)).date()
+        seven = pd.Timestamp(f"{day} 07:00").tz_localize("Europe/Berlin").timestamp()
+        if seven >= ts: return seven
+    return ts
+
+
+def fib_short_v2(V, price, tf, h1_open_at=None):
+    """4h Fib short v2 / 1d Fib short — exactly the tested rules (structure only, no direction score):
+    the last 120 4h candles (90 daily candles) form a DOWN-leg (the high came before the low); the coin is down over the
+    last 30 days; 24h volume >= the volume rule; the last closed candle wicks up into 0.382, 0.5 or 0.618 and closes back
+    below it, red; none of the last 3 closes is above the 0.786 level. Entry at the close (4h) or at 07:00 Berlin (1d)."""
+    key = "fibS4" if tf == "4h" else "fibS1d"; look = 120 if tf == "4h" else 90; sec = 14400 if tf == "4h" else 86400
+    df = V[tf]
+    if len(df) < look + 3 or len(V["1d"]) < 32: return None
+    t, o, h, l, c, q = _arr(df); w = slice(len(c) - look, len(c))
+    ih, il = int(np.argmax(h[w])), int(np.argmin(l[w])); H, L = float(h[w].max()), float(l[w].min()); R = H - L
+    if R <= 0 or ih > il: return None                     # needs a down-leg
+    fail = L + 0.786 * R; lv = {r: L + r * R for r in (0.382, 0.5, 0.618)}
+    q24 = q[-6:].sum() if tf == "4h" else q[-1]
+    dd = V["1d"]; dc = dict(zip((dd.t.values // 86400 * 86400).astype(int), dd.c.values))
+    day = int((t[-1] + sec) // 86400 * 86400)
+    c1, c31 = dc.get(day - 86400), dc.get(day - 31 * 86400)
+    r30 = (c1 / c31 - 1) if c1 and c31 else None
+    if r30 is None or r30 >= 0 or q24 < VOL_MIN: return None
+    nxt = (int(t[-1]) // sec + 2) * sec
+    base = dict(fail=fail, next_close=nxt, r30=r30 * 100)
+    if any(x > fail for x in c[-3:]): return _row(key, state="broken", lvl=fail, **base)
+    hit = [r for r in (0.382, 0.5, 0.618) if h[-1] >= lv[r] and c[-1] < lv[r] and c[-1] < o[-1]]
+    if hit:
+        r = min(hit); row = _row(key, r=r, lvl=lv[r], **base)
+        if tf == "4h":
+            row["at_close"] = float(t[-1]) + sec
+            _entry_state(row, float(c[-1]), price, float(t[-1]) + sec, WINDOW["4h"])
+        else:                                             # daily: enter at 07:00 Berlin the morning after the daily close
+            closed = float(t[-1]) + sec
+            seven = seven_after(closed)
+            row["at_close"] = seven; row["enter_at"] = seven
+            if time.time() < seven: row.update(state="touched", entry=None)
+            else:
+                e = h1_open_at(seven) if h1_open_at else None
+                _entry_state(row, float(e or price), price, seven, 3600)
+        return row
+    above = {r: x for r, x in lv.items() if x >= price * 0.985}
+    if not above: return None
+    r = min(above, key=lambda k: above[k]); x = above[r]
+    if x <= price * 1.015: return _row(key, state="touched", r=r, lvl=x, **base)
+    return _row(key, state="waiting", r=r, lvl=x, dist=(x - price) / price * 100, **base)
+
+
 RANK = {"enter": 0, "touched": 1, "waiting": 2, "weak": 3, "missed": 3, "broken": 4}
 
 
-def setups(V, price, dmap, vrank, F=None, d=1, trend1d=1):
+def setups(V, price, dmap, vrank, F=None, d=1, trend1d=1, h1_open_at=None):
     out = []
-    for z in (trend_play(V, price, 1), trend_play(V, price, -1), boll_play(V, price), rsi_play(V, price)):
+    for z in (trend_play(V, price, 1), trend_play(V, price, -1), boll_play(V, price), rsi_play(V, price),
+              fib_short_v2(V, price, "4h"), fib_short_v2(V, price, "1d", h1_open_at)):
         if z: out.append(z)
     if F is not None: out += fib_plays(V, F, d, price, trend1d)
     # 1) what to do now (enter > at level > waiting), 2) the strategy's backtest rank, 3) fewer warnings
@@ -448,6 +517,21 @@ def checklist(V, F, price, up_daily, vrank, SU, d=1, trend1d=1):
                   dict(label=f"Then: a 4h candle wicks into it and closes back {'above it, green' if d == 1 else 'below it, red'}", ok=None, value=""),
                   dict(label="Daily trend agrees (otherwise a warning)", ok=trend1d == d, value="agrees" if trend1d == d else "against")],
     }
+    dd_ = V["1d"]; r30 = (dd_.c.values[-1] / dd_.c.values[-31] - 1) * 100 if len(dd_) > 31 else 0.0
+    for tf_, key, look in (("4h", "fibS4", 120), ("1d", "fibS1d", 90)):
+        dfx = V[tf_]; w = dfx.iloc[-look:]
+        down = len(w) >= look and int(w.h.values.argmax()) <= int(w.l.values.argmin())
+        Hx, Lx = float(w.h.max()), float(w.l.min()); Rx = Hx - Lx; failx = Lx + 0.786 * Rx
+        lvx = [Lx + r * Rx for r in (0.382, 0.5, 0.618)]
+        nr = min((abs(price / x - 1) * 100 for x in lvx), default=99)
+        qx = dfx.q.values[-6:].sum() if tf_ == "4h" else dfx.q.values[-1]
+        rows[key] = [dict(label="Coin down over the last 30 days", ok=r30 < 0, value=f"{r30:+.1f}%"),
+                     dict(label=f"{'4h' if tf_ == '4h' else 'Daily'} swing is a down-leg (last {look} candles)", ok=down, value="down-leg" if down else "up-leg"),
+                     dict(label="Price at the 0.382, 0.5 or 0.618 level (within 1.5%)", ok=nr < 1.5, value=f"{nr:.1f}%"),
+                     dict(label="Not broken: no close above the 0.786 level", ok=not any(x > failx for x in dfx.c.values[-3:]), value=f"{failx:.6g}"),
+                     dict(label=f"24h volume at least {VOL_MIN/1e6:g}M USD", ok=qx >= VOL_MIN, value=f"{qx/1e6:.1f}M"),
+                     dict(label=f"Then: a {'4h' if tf_ == '4h' else 'daily'} candle wicks up into the level and closes back below it, red"
+                                + ("" if tf_ == "4h" else " — enter at 07:00 the next morning"), ok=None, value="")]
     for key in rows:                                  # plain Python booleans (numpy bools break "is False")
         for x in rows[key]:
             if x["ok"] is not None: x["ok"] = bool(x["ok"])
@@ -501,7 +585,12 @@ def analyse(src, sym, base, meta):
     conf = "Strong" if abs(sc) >= 9 else "Moderate" if abs(sc) >= 4.5 else "Weak"
 
     dmap, up_daily = daily_up_at(D["1d"])
-    SU = setups(V, price, dmap, meta.get("vrank"), F, d, tr["1d"])
+    def h1_open_at(ts):
+        with CLOCK: full = CACHE.get((src, sym, "1h"))
+        if full is None: return None
+        m = full[full.t == float(ts)]
+        return float(m.o.iloc[0]) if len(m) else None
+    SU = setups(V, price, dmap, meta.get("vrank"), F, d, tr["1d"], h1_open_at)
     P0 = SU[0] if SU else None
     liq = lambda e, side="LONG": e * (1 - (1 / LEV - 0.01)) if side == "LONG" else e * (1 + (1 / LEV - 0.01))
     TXT = {
@@ -509,6 +598,8 @@ def analyse(src, sym, base, meta):
         "trendS": lambda z: (f"Coin is falling ({z['r24']:+.0f}% in 24h, {z['r72']:+.0f}% in 3 days). Wait for a green 4h candle (the bounce), then SHORT only if a red 4h candle closes below where the bounce started."),
         "boll":  lambda z: ("Rule: a 4h candle closes below the lower Bollinger band (20, 2), then the next 4h candle closes green back inside the band, while the 4h EMA50 is above the EMA200. Enter right after that green close."),
         "rsi":   lambda z: (f"Rule: a 4h candle closes with RSI(14) below 30 while price is above the 4h EMA200. Enter right after that close. RSI now: {z['rsi']:.0f}."),
+        "fibS4": lambda z: (f"Coin is down {z['r30']:+.0f}% over 30 days and in a falling 4h swing. Short only when a 4h candle wicks up into the Fib {z['r']} ({z['lvl']:.6g}) and closes back below it, red. Stop at the 0.786 level ({z['fail']:.6g})." if z.get('r') else f"Coin is down {z['r30']:+.0f}% over 30 days and in a falling 4h swing; the setup is off (closed above the 0.786 level)."),
+        "fibS1d": lambda z: (f"Coin is down {z['r30']:+.0f}% over 30 days and in a falling daily swing. Short only when a DAILY candle wicks up into the Fib {z['r']} ({z['lvl']:.6g}) and closes back below it, red; then enter at 07:00 the next morning. Stop at the 0.786 level ({z['fail']:.6g})." if z.get('r') else f"Coin is down {z['r30']:+.0f}% over 30 days and in a falling daily swing; the setup is off (closed above the 0.786 level)."),
         "fib4h": lambda z: (f"Price pulls back to the 4h Fib {z['r']} ({z['lvl']:.6g}) of the current 4h swing. Enter {z['side'].lower()} only when a 4h candle wicks into it and closes back {'above it, green' if z['side'] == 'LONG' else 'below it, red'}."),
     }
     strategies = []
@@ -516,12 +607,12 @@ def analyse(src, sym, base, meta):
         z = next((x for x in SU if x["kind"] == key), None)
         if not z: continue
         st = STRAT[key]
-        t = (TXT[key](z) + f" Target {'+' if z['side'] == 'LONG' else '−'}1.2%, close after {st['hold']} days if not reached. "
+        t = (TXT[key](z) + f" Target {'+' if z['side'] == 'LONG' else '−'}{EXIT[key][0]*100:g}%, close after {st['hold']} days if not reached. "
              + f"Kraken 3-year test: {st['won']}% won, {st['avg']:+.1f} € per trade on 1,000 € at 2x after costs, {st['n']} trades, {st['liq']} liquidations ({st['note']}).")
         strategies.append(dict(name=z["name"], kind="confirm", key=key, rank=st["rank"], text=t, lvl=z.get("lvl") or price,
                                state=z["state"], entry=z.get("entry"), tp=z.get("tp"), size=CAPITAL * LEV,
                                liq=liq(z.get("entry") or z.get("lvl") or price, z["side"]), warn=z["warn"], side=z["side"], combo=key in COMBO,
-                               stop=((z.get("entry") or z.get("lvl") or price) * (1 + SHORT_STOP)) if z["side"] == "SHORT" else None))
+                               stop=z.get("stop") or (((z.get("entry") or z.get("lvl") or price) * (1 + SHORT_STOP)) if z["side"] == "SHORT" else None)))
 
     hist = no_stop_history(D["1h"], d)
     out = dict(sym=sym, base=base, src=src, price=price, chg=meta["chg"], vol=meta["vol"], funding=meta.get("funding"), spread=meta.get("spread"), cat=meta.get("cat"),

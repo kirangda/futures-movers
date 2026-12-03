@@ -170,29 +170,31 @@ def update(get_candles, now=None):
     return changed
 
 
-COMBO_KINDS = ("trend", "trendS")      # #1 Trend + dip (long) + #2 Trend + rally (short)
+COMBO_KINDS = ("fibS1d", "trend", "trendS", "fibS4")     # order = priority when signals arrive together
+COMBO_LIMITS = {"fibS4": 2, "fibS1d": 1}; COMBO_SLOTS = 3; COMBO_MARGIN = 500.0
 
 
 def combo(sig):
-    """Replay the combo rule on the logged signals: take the first #1/#2 'Enter now', then ignore every new
-    signal until that trade has closed (target, time exit or liquidation). Same rule as the Kraken 3-year test.
-    Signals arriving in the same scan are taken in rank order (Trend + dip first)."""
-    RANKS = {"trend": 1, "trendS": 2}
-    # like the backtest: signals with a warning are skipped
+    """Replay the combo rules on the logged signals, exactly as tested: a 1,500 EUR account, 500 EUR x2 per trade,
+    at most 3 trades open, at most 2 '4h Fib short v2' and 1 '1d Fib short' at a time, never two trades on the same
+    coin, signals with a warning (incl. night signals) skipped. P&L is shown for 500 EUR margin."""
+    RANKS = {k: i for i, k in enumerate(COMBO_KINDS)}
     cand = sorted((s for s in sig if s.get("kind") in COMBO_KINDS and not s.get("warn")), key=lambda s: (s["opened"], RANKS[s["kind"]]))
-    busy_until, taken, skipped = 0, [], []
+    open_, taken, skipped = [], [], []
     for s in cand:
-        if s["opened"] < busy_until:
+        open_ = [o for o in open_ if o["status"] == "open" or (o["closed"] or 0) > s["opened"]]
+        lim = COMBO_LIMITS.get(s["kind"])
+        if (len(open_) >= COMBO_SLOTS or any(o["coin"] == s["coin"] for o in open_)
+                or (lim is not None and sum(o["kind"] == s["kind"] for o in open_) >= lim)):
             skipped.append(s["id"]); continue
-        taken.append(s["id"])
-        busy_until = s["closed"] if s["status"] != "open" else float("inf")
-    by = {s["id"]: s for s in sig}
+        taken.append(s["id"]); open_.append(s)
+    by = {s["id"]: s for s in sig}; k = COMBO_MARGIN / MARGIN
     T = [by[i] for i in taken]; closed = [s for s in T if s["status"] != "open"]
     return {"taken": taken, "skipped": skipped, "trades": len(T), "closed": len(closed),
-            "wins": sum(s["status"] == "target" for s in closed), "liq": sum(s["status"] == "liquidated" for s in closed),
-            "pnl": round(sum(s["pnl"] for s in closed), 2), "open_pnl": round(sum(s["pnl"] for s in T if s["status"] == "open"), 2),
-            "open": [by[i]["coin"] for i in taken if by[i]["status"] == "open"],
-            "backtest": {"profit": 2534, "days": 1095, "per_day": 2.31, "won": 96, "dd": 28, "bot": 2046}}
+            "wins": sum(s["pnl"] > 0 for s in closed), "liq": sum(s["status"] == "liquidated" for s in closed),
+            "pnl": round(sum(s["pnl"] for s in closed) * k, 2), "open_pnl": round(sum(s["pnl"] for s in T if s["status"] == "open") * k, 2),
+            "open": [by[i]["coin"] for i in taken if by[i]["status"] == "open"], "margin": COMBO_MARGIN,
+            "backtest": {"profit": 6450, "days": 1095, "per_day": 5.9, "won": 77, "dd": 26, "account": 1500}}
 
 
 def summary():
