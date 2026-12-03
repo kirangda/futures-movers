@@ -293,7 +293,7 @@ async function live(){const r=D[cur];try{const j=await (await fetch('/api/price?
 setInterval(live,5000);
 function updPush(s){const el=document.getElementById('pushst');if(!s||!el)return;const lg=(s.pushlog||[])[0];
  el.innerHTML=s.push?'📱 Phone alerts on · <a href="#" id="tpush" style="color:inherit">send test</a>'+(lg?` · last: ${esc(lg.title)} at ${new Date(lg.t*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'})} ${lg.ok?'✓':'✗ '+esc(lg.info)}`:' · none sent yet'):'📱 Phone alerts not set up yet';
- const tp=document.getElementById('tpush');if(tp)tp.addEventListener('click',async e=>{e.preventDefault();tp.textContent='sending…';try{const j=await (await fetch('/api/test-notify',{method:'POST'})).json();tp.textContent=j.ok?'sent ✓':'failed: '+((j.log&&j.log[0]&&j.log[0].info)||j.msg||'')}catch(x){tp.textContent='failed'}})}
+ const tp=document.getElementById('tpush');if(tp)tp.addEventListener('click',async e=>{e.preventDefault();tp.textContent='sending…';try{const j=await (await fetch('/api/test-notify',{method:'POST'})).json();tp.textContent=j.ok?'sent ✓ '+(((j.log&&j.log[0]&&j.log[0].info)||'').replace(/^ntfy 200 · /,'')):'failed: '+((j.log&&j.log[0]&&j.log[0].info)||j.msg||'')}catch(x){tp.textContent='failed'}})}
 status().then(updPush);
 const al=document.getElementById('al');const alOn=()=>{try{return localStorage.getItem('alerts')==='1'&&'Notification' in window&&Notification.permission==='granted'}catch(e){return false}};
 const setAl=()=>{al.textContent=alOn()?'🔔 Alerts on':'🔕 Alerts off'};setAl();

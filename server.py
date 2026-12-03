@@ -62,7 +62,12 @@ def push(title, body, tags=""):
         for attempt in range(4):                       # retry on rate limits (429) and temporary server errors
             try:
                 r = requests.post("https://ntfy.sh/", json=msg, headers=hdr, timeout=10)
-                if r.status_code == 200: ok = True; last = "ntfy 200"; break
+                if r.status_code == 200:
+                    ok = True
+                    try: j = r.json(); tp = j.get("topic", ""); mid = j.get("id", "")
+                    except Exception: tp, mid = NTFY_TOPIC, ""
+                    mask = tp if len(tp) <= 6 else f"{tp[:3]}…{tp[-3:]}"
+                    last = f"ntfy 200 · delivered to topic '{mask}' ({len(tp)} letters) · id {mid}"; break
                 last = f"ntfy {r.status_code}: {r.text.strip()[:120]}"
                 if r.status_code not in (429, 500, 502, 503, 504): break
             except Exception as e:
