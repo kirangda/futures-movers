@@ -190,7 +190,7 @@ def combo(sig):
             "wins": sum(s["status"] == "target" for s in closed), "liq": sum(s["status"] == "liquidated" for s in closed),
             "pnl": round(sum(s["pnl"] for s in closed), 2), "open_pnl": round(sum(s["pnl"] for s in T if s["status"] == "open"), 2),
             "open": [by[i]["coin"] for i in taken if by[i]["status"] == "open"],
-            "backtest": {"profit": 1037, "days": 1095, "per_day": 0.95, "won": 96, "dd": 40, "bot": -297}}
+            "backtest": {"profit": 2138, "days": 1095, "per_day": 1.95, "won": 97, "dd": 29, "bot": 1293}}
 
 
 def summary():
