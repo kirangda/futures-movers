@@ -1,4 +1,4 @@
-"""Futures Movers web app: FastAPI server that runs the KuCoin scanner on demand
+"""Futures Movers web app: FastAPI server that runs the Kraken Pro futures scanner on demand
 and on a timer, and serves the interactive page."""
 import json, os, threading, time, datetime
 from zoneinfo import ZoneInfo
@@ -123,6 +123,7 @@ def keep_awake():
 
 
 def tracker_candles(src, sym):
+    src = "kraken" if sym.startswith("PF_") else ("futures" if sym.endswith("USDTM") else src)   # old KuCoin trades keep KuCoin prices
     with scanner3.CLOCK: df = scanner3.CACHE.get((src, sym, "1h"))
     if df is None or not len(df) or time.time() - df.t.iloc[-1] > 7200:
         df = scanner3._fetch(src, sym, "1h", pages=2)
@@ -190,6 +191,9 @@ def status():
 @app.get("/api/price")
 def price(sym: str = Query(..., max_length=30)):
     try:
+        if sym.startswith("PF_"):
+            j = requests.get(f"{scanner3.KR}/derivatives/api/v3/tickers/{sym}", timeout=8).json()["ticker"]
+            return {"price": float(j["last"])}
         if sym.endswith("USDTM"):
             j = requests.get(f"{scanner3.FUT}/api/v1/ticker", params={"symbol": sym}, timeout=8).json()["data"]
             return {"price": float(j["price"])}

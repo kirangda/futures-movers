@@ -110,10 +110,18 @@ def record(results, now=None):
                                     kind=z.get("kind", "fib"), side=side, entry=e, tp=float(z["tp"]),
                                     liq=e * (1 - d * LIQ), hold=float(z.get("hold", 5)), warn=list(z.get("warn") or []),
                                     opened=int(now), status="open", closed=None, exit=None, pnl_pct=0.0, pnl=0.0,
-                                    best=0.0, worst=0.0, last=e))
+                                    best=0.0, worst=0.0, last=e, spread=float(r.get("spread") or 0.0)))
                 keys.add(key); added += 1
         if added: STATE["dirty"] = True
     return added
+
+
+def cost(s, status):
+    """Trading cost as a fraction of the position. Kraken: market entry (0.05% + half the spread), target = limit
+    order (0.02% maker), other exits market (0.05% + half the spread). Old KuCoin trades: 0.08% round trip."""
+    if not s["sym"].startswith("PF_"): return FEE_RT
+    sp = s.get("spread") or 0.0
+    return 0.0005 + sp / 2 + (0.0002 if status == "target" else 0.0005 + sp / 2)
 
 
 def update(get_candles, now=None):
@@ -150,22 +158,22 @@ def update(get_candles, now=None):
             move = d * (px - e) / e
             s.update(status=status, exit=float(px), closed=max(int(s["opened"]), min(int(tclose), int(now))),
                      pnl_pct=round(move * 100, 3),
-                     pnl=round(-MARGIN if status == "liquidated" else N * (move - FEE_RT), 2))
+                     pnl=round(-MARGIN if status == "liquidated" else N * (move - cost(s, status)), 2))
             changed = True
         else:
             move = d * (last - e) / e
-            s.update(pnl_pct=round(move * 100, 3), pnl=round(N * (move - FEE_RT), 2))
+            s.update(pnl_pct=round(move * 100, 3), pnl=round(N * (move - cost(s, "open")), 2))
     if changed:
         with LOCK: STATE["dirty"] = True
     return changed
 
 
-COMBO_KINDS = ("trend", "trendS")      # best bot in the 2-year test: #1 Trend + dip (long) + #2 Trend + rally (short)
+COMBO_KINDS = ("trend", "trendS")      # #1 Trend + dip (long) + #2 Trend + rally (short)
 
 
 def combo(sig):
     """Replay the combo rule on the logged signals: take the first #1/#2 'Enter now', then ignore every new
-    signal until that trade has closed (target, time exit or liquidation). Same rule as the 2-year backtest (+3,910 EUR).
+    signal until that trade has closed (target, time exit or liquidation). Same rule as the Kraken 3-year test.
     Signals arriving in the same scan are taken in rank order (Trend + dip first)."""
     RANKS = {"trend": 1, "trendS": 2}
     # like the backtest: signals with a warning are skipped
@@ -182,7 +190,7 @@ def combo(sig):
             "wins": sum(s["status"] == "target" for s in closed), "liq": sum(s["status"] == "liquidated" for s in closed),
             "pnl": round(sum(s["pnl"] for s in closed), 2), "open_pnl": round(sum(s["pnl"] for s in T if s["status"] == "open"), 2),
             "open": [by[i]["coin"] for i in taken if by[i]["status"] == "open"],
-            "backtest": {"profit": 3910, "days": 730, "per_day": 5.4, "won": 96, "dd": 27}}
+            "backtest": {"profit": 1037, "days": 1095, "per_day": 0.95, "won": 96, "dd": 40, "bot": -297}}
 
 
 def summary():

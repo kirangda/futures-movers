@@ -9,8 +9,11 @@ import requests, numpy as np, pandas as pd
 from kucoin_scanner import ema, rsi, atr, trend, candle_patterns, chart_patterns
 
 SPOT, FUT = "https://api.kucoin.com", "https://api-futures.kucoin.com"
+KR = "https://futures.kraken.com"           # Kraken Pro perpetual futures (EU: MiFID venue "mtf")
+KR_NONCRYPTO = {"xStocks", "Equities", "Commodities", "Stablecoin", "Forex", "Pre-IPO", "Indices"}
+KR_RES = {"1h": ("1h", 3600), "4h": ("4h", 14400), "1d": ("1d", 86400)}
 CAPITAL, LEV = 1000.0, 2.0
-FEE_RT = 0.0008                  # futures: limit in (0.02%) + market out (0.06%)
+FEE_RT = 0.0010                  # Kraken futures: 0.05% taker in + 0.05% out (spread comes on top)
 TP = 0.012                       # 1.2% price move (~1.1% net after fees)
 MIN_VOL = 5_000_000              # same 24h-volume rule as the backtests
 EXCL = {"USDC", "USDT", "DAI", "TUSD", "FDUSD", "USDD", "PYUSD", "XAUT", "PAXG", "EUR", "USDE", "USD1"}
@@ -30,12 +33,51 @@ def jget(base, path, **p):
     raise RuntimeError(f"{path} {p}")
 
 
+def kget(path, **p):
+    for a in range(3):
+        try:
+            r = S.get(KR + path, params=p, timeout=15)
+            if r.status_code == 200: return r.json()
+        except Exception: pass
+        time.sleep(1 + a)
+    raise RuntimeError(f"Kraken {path} {p}")
+
+
+_KR_INST = {"t": 0, "d": None}
+def kraken_instruments():
+    if _KR_INST["d"] is None or time.time() - _KR_INST["t"] > 3600:
+        _KR_INST["d"] = {i["symbol"]: i for i in kget("/derivatives/api/v3/instruments")["instruments"]}; _KR_INST["t"] = time.time()
+    return _KR_INST["d"]
+
+
+def kraken_ok():
+    try: kget("/derivatives/api/v3/tickers/PF_XBTUSD"); return True
+    except Exception: return False
+
+
 def futures_ok():
     try: jget(FUT, "/api/v1/timestamp"); return True
     except Exception: return False
 
 
 def universe(src):
+    if src == "kraken":
+        I = kraken_instruments()
+        rows = []
+        for t in kget("/derivatives/api/v3/tickers")["tickers"]:
+            i = I.get(t["symbol"])
+            if not i or t.get("tag") != "perpetual" or not t["symbol"].startswith("PF_") or t.get("suspended"): continue
+            if not i.get("mtf") or not i.get("tradeable") or i.get("category") in KR_NONCRYPTO: continue   # EU-tradable crypto only
+            b = i.get("base") or t["pair"].split(":")[0]
+            rows.append(dict(sym=t["symbol"], base="BTC" if b == "XBT" else b, chg=(t.get("change24h") or 0) / 100,
+                             vol=float(t.get("volumeQuote") or 0), last=float(t.get("last") or t.get("markPrice") or 0),
+                             funding=float(t.get("relativeFundingRate") or 0),
+                             spread=((t["ask"] - t["bid"]) / t["last"]) if t.get("ask") and t.get("bid") and t.get("last") else None))
+        c = pd.DataFrame(rows)
+        c["vrank"] = c.vol.rank(ascending=False, method="min")
+        c = c[(c.vol >= MIN_VOL) & (c["last"] > 0)]
+        top = pd.concat([c.nlargest(8, "chg"), c.nsmallest(4, "chg"), c.nlargest(6, "vol")]).drop_duplicates("sym")
+        return top
     if src == "futures":
         c = pd.DataFrame(jget(FUT, "/api/v1/contracts/active"))
         c = c[(c.quoteCurrency == "USDT") & c.symbol.str.endswith("USDTM")].copy()
@@ -71,6 +113,14 @@ def live_price(src, sym):
 
 def _fetch(src, sym, tf, pages=None):
     now = int(time.time())
+    if src == "kraken":
+        res, sec = KR_RES[tf]
+        n = KEEP[tf] if pages is None else 12 * pages        # full history first, then only the newest candles
+        d = kget(f"/api/charts/v1/trade/{sym}/{res}", **{"from": now - sec * (n + 1), "to": now})["candles"]
+        df = pd.DataFrame([(c["time"] / 1000, float(c["open"]), float(c["high"]), float(c["low"]), float(c["close"]), float(c["volume"])) for c in d],
+                          columns=["t", "o", "h", "l", "c", "v"])
+        df["q"] = df.v * df.c                                 # turnover in USD (1 contract = 1 coin)
+        return df.drop_duplicates("t").sort_values("t").reset_index(drop=True)
     if src == "futures":
         g = {"1h": 60, "4h": 240, "1d": 1440}[tf]; pages = pages or {"1h": 7, "4h": 4, "1d": 1}[tf]
         frames, end = [], now * 1000
@@ -99,7 +149,7 @@ def candles(src, sym, tf):
     if old is None:
         df = _fetch(src, sym, tf)
     else:
-        new = _fetch(src, sym, tf, pages=1) if src == "futures" else _fetch(src, sym, tf)
+        new = _fetch(src, sym, tf, pages=1) if src in ("futures", "kraken") else _fetch(src, sym, tf)
         df = pd.concat([old, new]).drop_duplicates("t", keep="last").sort_values("t").tail(KEEP[tf]).reset_index(drop=True)
     with CLOCK: CACHE[key] = df
     return df.iloc[:-1].reset_index(drop=True)   # drop the still-forming candle
@@ -144,14 +194,15 @@ def no_stop_history(h1, d):
 # one trade at a time, every trade followed on 1h candles). Rank = order the app prefers when several setups fire.
 # The live signal code below is the SAME logic as that backtest (same conditions, cooldowns and volume rule),
 # run on recent closed candles: a setup says "Enter now" when the backtest would have entered at this moment.
-STRAT = {   # 2-year backtest, 2 Dec 2024 - 2 Dec 2026, 1,000 EUR at 2x, one trade at a time
-    "trend":  dict(rank=1, name="Trend + dip",            hold=5,  won=96, profit=2556,  dd=33,  side="LONG",  note="skip coins with a warning"),
-    "trendS": dict(rank=2, name="Trend + rally (short)",  hold=5,  won=97, profit=1125,  dd=38,  side="SHORT", note="skip coins with a warning"),
-    "boll":   dict(rank=3, name="Bollinger reclaim",      hold=5,  won=89, profit=635,   dd=61,  side="LONG",  note="lost money in year 1"),
-    "rsi":    dict(rank=4, name="RSI oversold",           hold=5,  won=90, profit=238,   dd=31,  side="LONG",  note="rare, lost money in year 1"),
-    "fib4h":  dict(rank=5, name="4h Fib · 4h candle",     hold=10, won=None, profit=None, dd=None, side="LONG", note="21:11 rules restored, not backtested yet"),
+STRAT = {   # Kraken Pro 3-year test (4 Dec 2023 - 3 Dec 2026), 150 EU crypto perps, 5M USD volume rule, 1,000 EUR at 2x,
+            # every signal scored on its own with real costs (0.05% taker in, 0.02% maker at target, half the spread per market order)
+    "trend":  dict(rank=1, name="Trend + dip",            hold=5,  won=94.9, avg=6.0,  n=197,  liq=0,  side="LONG",  note="best 07-23 Berlin: +10.5 EUR per trade, positive all 3 years; skip ⚠"),
+    "trendS": dict(rank=2, name="Trend + rally (short)",  hold=5,  won=96.2, avg=3.8,  n=52,   liq=0,  side="SHORT", note="small sample; lost in the last year; skip ⚠"),
+    "boll":   dict(rank=3, name="Bollinger reclaim",      hold=5,  won=88.4, avg=0.6,  n=722,  liq=0,  side="LONG",  note="about break-even after costs"),
+    "rsi":    dict(rank=4, name="RSI oversold",           hold=5,  won=88.5, avg=1.4,  n=61,   liq=0,  side="LONG",  note="about break-even, rare"),
+    "fib4h":  dict(rank=5, name="4h Fib · 4h candle",     hold=10, won=91.9, avg=-2.3, n=4446, liq=14, side="LONG",  note="21:11 rules: lost money, 14 liquidations"),
 }
-COMBO = ("trend", "trendS")     # best bot in the 2-year test: +3,910 EUR, both years positive, worst drop 27%
+COMBO = ("trend", "trendS")     # kept by choice; Kraken 3-year test: self-trading 07-23 +1,037 EUR, 24/7 bot -297 EUR
 STEP = {"1h": 3600, "4h": 14400}
 WINDOW = {"4h": 3600}          # how long an "Enter now" stays valid after the candle that triggered it
 VOL_MIN = 5e6                               # 24h turnover (USDT) at the signal candle, as in the backtest
@@ -160,7 +211,7 @@ LOOKBACK = 150                              # closed 4h candles replayed to rebu
 
 def _row(key, **kw):
     st = STRAT[key]
-    row = dict(kind=key, name=st["name"], rank=st["rank"], hold=st["hold"], won=st["won"], profit=st["profit"], dd=st["dd"],
+    row = dict(kind=key, name=st["name"], rank=st["rank"], hold=st["hold"], won=st["won"], avg=st["avg"], n=st["n"], lq_bt=st["liq"],
                hr=st["won"], hev=st["won"], lq=0.0, tf="4h", ctf="4h", r=None, lvl=None, fail=None, warn=[], side=st["side"],
                combo=key in COMBO)
     row.update(kw); return row
@@ -368,7 +419,7 @@ def checklist(V, F, price, up_daily, vrank, SU, d=1, trend1d=1):
     ma, sd = cs.rolling(20).mean().values, cs.rolling(20).std().values; lb = ma - 2 * sd
     r24 = (c[-1] / c[-7] - 1) * 100; r72 = (c[-1] / c[-19] - 1) * 100; v24 = q[-6:].sum() / 1e6
     pct = lambda a, b: (a / b - 1) * 100
-    vol = dict(label="24h volume at least 5M USDT", ok=v24 >= 5, value=f"{v24:.1f}M")
+    vol = dict(label="24h volume at least 5M USD", ok=v24 >= 5, value=f"{v24:.1f}M")
     f = F["4h"]; lv = f["levels"]
     near = min(((abs(pct(price, lv[k])), k) for k in (0.382, 0.5, 0.618)), default=(None, None))
     rows = {
@@ -409,7 +460,7 @@ def checklist(V, F, price, up_daily, vrank, SU, d=1, trend1d=1):
             status = "inactive"
             why = ("Not active. Needs: " + missing[0] + ".") if missing else "All conditions met: waiting for the confirming candle."
         out.append(dict(key=key, rank=st["rank"], name=st["name"], combo=key in COMBO, side=(("LONG" if d == 1 else "SHORT") if key == "fib4h" else st["side"]),
-                        status=status, why=why, conds=conds, won=st["won"], profit=st["profit"], dd=st["dd"], hold=st["hold"]))
+                        status=status, why=why, conds=conds, won=st["won"], avg=st["avg"], n=st["n"], liq=st["liq"], note=st["note"], hold=st["hold"]))
     return out
 
 
@@ -464,13 +515,13 @@ def analyse(src, sym, base, meta):
         if not z: continue
         st = STRAT[key]
         t = (TXT[key](z) + f" Target {'+' if z['side'] == 'LONG' else '−'}1.2%, close after {st['hold']} days if not reached. "
-             + (f"2-year test: {st['won']}% won, {st['profit']:+,} € on 1,000 € at 2x, worst drop {st['dd']}% ({st['note']})." if st['won'] is not None else f"({st['note']})."))
+             + f"Kraken 3-year test: {st['won']}% won, {st['avg']:+.1f} € per trade on 1,000 € at 2x after costs, {st['n']} trades, {st['liq']} liquidations ({st['note']}).")
         strategies.append(dict(name=z["name"], kind="confirm", key=key, rank=st["rank"], text=t, lvl=z.get("lvl") or price,
                                state=z["state"], entry=z.get("entry"), tp=z.get("tp"), size=CAPITAL * LEV,
                                liq=liq(z.get("entry") or z.get("lvl") or price, z["side"]), warn=z["warn"], side=z["side"], combo=key in COMBO))
 
     hist = no_stop_history(D["1h"], d)
-    out = dict(sym=sym, base=base, src=src, price=price, chg=meta["chg"], vol=meta["vol"], funding=meta.get("funding"),
+    out = dict(sym=sym, base=base, src=src, price=price, chg=meta["chg"], vol=meta["vol"], funding=meta.get("funding"), spread=meta.get("spread"),
                dir="LONG" if d == 1 else "SHORT", score=round(sc, 1), conf=conf, notes=notes,
                trend=tr, rsi=R, cp={k: [n for n, _ in v] for k, v in CP.items()},
                ch={k: [n for n, _ in v] for k, v in CH.items()},
@@ -486,10 +537,10 @@ def analyse(src, sym, base, meta):
 
 
 def run():
-    src = "futures" if futures_ok() else "spot"
+    src = "kraken"
     top = universe(src)
     def one(r):
-        try: return analyse(src, r.sym, r.base, dict(chg=r.chg, vol=r.vol, funding=r.funding, vrank=float(r.vrank)))
+        try: return analyse(src, r.sym, r.base, dict(chg=r.chg, vol=r.vol, funding=r.funding, vrank=float(r.vrank), spread=getattr(r, "spread", None)))
         except Exception as e: print("skip", r.sym, e, file=sys.stderr)
     with ThreadPoolExecutor(max_workers=6) as ex:
         res = [a for a in ex.map(one, list(top.itertuples())) if a]
