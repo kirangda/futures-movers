@@ -10,7 +10,7 @@ MODE=paper (default): no orders are sent. Entries fill at the live bid/ask, exit
 1-minute candles (target, stop, time limit), with Kraken fees and funding. Everything is reported
 on Telegram and stored in bot.db.
 """
-import json, os, sqlite3, sys, threading, time, traceback
+import json, os, queue, sqlite3, sys, threading, time, traceback
 from zoneinfo import ZoneInfo
 
 import requests
@@ -59,16 +59,36 @@ def kv(k, v=None):
 def log(*a): print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
 
 
+def safe(x):
+    """Text for logs/messages with every secret removed (exception texts can contain the Telegram URL with the token)."""
+    x = str(x)
+    for sec in (TG_TOKEN, KEY, SECRET):
+        if sec: x = x.replace(sec, "***")
+    return x
+
+
+OUTBOX = queue.Queue()
+
+
 def tg(text):
+    """Queue a Telegram message; a separate thread sends it, so a slow/unreachable Telegram never delays trading."""
     log("TG:", text.replace("\n", " | "))
-    if not (TG_TOKEN and TG_CHAT): return
-    for _ in range(3):
-        try:
-            r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-                              json={"chat_id": TG_CHAT, "text": text, "disable_web_page_preview": True}, timeout=15)
-            if r.status_code == 200: return
-        except Exception: pass
-        time.sleep(3)
+    if TG_TOKEN and TG_CHAT: OUTBOX.put(text)
+
+
+def sender():
+    while True:
+        text = OUTBOX.get()
+        for a in range(4):
+            try:
+                r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+                                  json={"chat_id": TG_CHAT, "text": text, "disable_web_page_preview": True}, timeout=(5, 15))
+                if r.status_code == 200: break
+                log("telegram send failed", r.status_code, safe(r.text[:150]))
+                if r.status_code == 429: time.sleep(int((r.json().get("parameters") or {}).get("retry_after", 5)))
+            except Exception as e:
+                log("telegram send failed", type(e).__name__, safe(e)[:150])
+            time.sleep(3 * (a + 1))
 
 
 def eur(x): return f"{x:+,.2f} €"
@@ -119,11 +139,18 @@ def manage_exits(T):
         try:
             C = kraken.candles_1m(t["sym"], t["last_check"] - 60)
         except Exception as e:
-            log("candles failed", t["sym"], e); continue
+            log("candles failed", t["sym"], safe(e))
+            if now >= t["deadline"] + 3600:                     # no candles for an hour past the time limit: close at the ticker
+                tk = T.get(t["sym"]) or {}
+                px = float(tk.get("markPrice") or tk.get("last") or 0)
+                if px: close(t, "time exit", px, now); tg(f"⚠️ {t['coin']}: no candle data from Kraken, closed at the current price.")
+                elif kv("stuck_" + str(t["id"])) is None:
+                    kv("stuck_" + str(t["id"]), now); tg(f"⚠️ {t['coin']}: past its time limit but Kraken gives no price for {t['sym']}. Check Kraken.")
+            continue
         res = None; pre_deadline = None
         for ts, o, h, l, c in C:
             if ts < t["opened"]: continue                       # minute of the entry (and earlier) holds pre-entry prices
-            if ts >= t["deadline"]: break
+            if ts + 60 > t["deadline"]: break                   # only candles that end by the time limit
             pre_deadline = c
             if (l <= t["stop"]) if d == 1 else (h >= t["stop"]): res = ("stopped", t["stop"], ts + 30); break
             if (l <= t["liq"]) if d == 1 else (h >= t["liq"]): res = ("liquidated", t["liq"], ts + 30); break
@@ -164,44 +191,64 @@ def soft(key, why, r, z):
     if key not in SOFT: SOFT.add(key); tg(f"⏳ {r['base']} {z['name']} {z.get('side', '').lower()} not entered yet: {why}")
 
 
+PENDING = {}      # signals waiting for a better price: key -> (kind, coin); they keep their place while still "enter"
+
+
 def open_entries(scan, T):
-    for _, r, z in candidates(scan):
+    cands = candidates(scan)
+    live = set()
+    for _, r, z in cands:
         sid = int(z["at_close"]) if z.get("at_close") else f"{z['entry']:.8g}"
-        key = f"{r['base']}|{z['kind']}|{sid}"            # one trade per signal candle, even if the entry price is refined later
-        with LOCK:
-            if con.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone(): continue
-        if z.get("warn"): skip(key, "⚠ " + "; ".join(z["warn"]), r, z, notify=False); continue
-        if kv("paused") == "1": skip(key, "bot is paused (/resume to restart)", r, z); continue
-        op = open_trades()
-        if len(op) >= SLOTS: skip(key, f"already {SLOTS} trades open", r, z); continue
-        if any(o["coin"] == r["base"] for o in op): skip(key, "already a trade on this coin", r, z); continue
-        lim = LIMITS.get(z["kind"])
-        if lim is not None and sum(o["kind"] == z["kind"] for o in op) >= lim: skip(key, f"max {lim} × {z['name']} open", r, z); continue
-        if equity() - MARGIN * len(op) < MARGIN: skip(key, "not enough free money for another trade", r, z); continue
-        side = z.get("side", "LONG"); d = 1 if side == "LONG" else -1
-        tk = T.get(r["sym"]) or {}
-        fill = float((tk.get("ask") if d == 1 else tk.get("bid")) or 0)
-        sig = float(z["entry"])
-        # price checks are not final: the signal is re-checked every minute while the app still says "enter"
-        if not fill: soft(key, "no live price from Kraken right now", r, z); continue
-        if d * (fill - sig) / sig > MAX_SLIP: soft(key, f"price {fmt(fill)} is more than {MAX_SLIP * 100:g}% past the signal {fmt(sig)}; re-checking every minute", r, z); continue
-        # target and stop are the signal's own price levels (as tested and as shown in the app), not re-based on the fill
-        tp = float(z["tp"]); stop = float(z["stop"]) if z.get("stop") else sig * (1 - d * 0.25)
-        if d * (tp - fill) <= 0 or d * (fill - stop) <= 0: skip(key, f"price {fmt(fill)} is already beyond the target or stop", r, z); continue
-        tp_pct = abs(tp / fill - 1); st_pct = abs(stop / fill - 1)
-        now = int(time.time())
-        t = dict(key=key, coin=r["base"], sym=r["sym"], kind=z["kind"], name=z["name"], side=side, signal_entry=sig, entry=fill,
-                 tp=tp, stop=stop, liq=fill * (1 - d * LIQ), margin=MARGIN, lev=LEV,
-                 opened=now, deadline=now + int(float(z.get("hold", 5)) * 86400), last_check=now, status="open", mode=MODE)
-        if MODE != "paper":
-            raise SystemExit("Live trading is not enabled in this version. Set MODE=paper.")
-        with LOCK:
-            con.execute(f"INSERT INTO trades({','.join(t)}) VALUES({','.join('?' * len(t))})", tuple(t.values()))
-            con.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?)", (key, now, "opened"))
-        dl = time.strftime("%a %d %b %H:%M", time.localtime(t["deadline"]))
-        tg(f"{'🟢' if d == 1 else '🔴'} {r['base']}: {side} opened ({MODE})\n{z['name']} · {MARGIN:.0f} € x{LEV:g}\n"
-           f"Entry {fmt(fill)} (signal {fmt(sig)})\nTarget {fmt(t['tp'])} ({'+' if d == 1 else '−'}{tp_pct * 100:.3g}%)\n"
-           f"Stop {fmt(t['stop'])} ({'−' if d == 1 else '+'}{st_pct * 100:.3g}%)\nTime limit {dl}\nOpen trades {len(op) + 1}/{SLOTS}")
+        live.add(f"{r['base']}|{z['kind']}|{sid}")
+    for k in list(PENDING):
+        if k not in live: PENDING.pop(k)                    # signal no longer valid: release its place
+    for _, r, z in cands:
+        try: _try_entry(r, z, T)
+        except Exception as e:
+            log("entry check failed", r.get("base"), z.get("kind"), safe(e)); traceback.print_exc()
+
+
+def _try_entry(r, z, T):
+    sid = int(z["at_close"]) if z.get("at_close") else f"{z['entry']:.8g}"
+    key = f"{r['base']}|{z['kind']}|{sid}"            # one trade per signal candle, even if the entry price is refined later
+    with LOCK:
+        if con.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone(): return
+    if z.get("warn"): skip(key, "⚠ " + "; ".join(z["warn"]), r, z, notify=False); return
+    if kv("paused") == "1": skip(key, "bot is paused (/resume to restart)", r, z); return
+    op = open_trades()
+    held = [dict(kind=k2, coin=c2) for k_, (k2, c2) in PENDING.items() if k_ != key]   # places held by waiting signals
+    op_all = op + held
+    if len(op_all) >= SLOTS: skip(key, f"already {SLOTS} trades open", r, z); return
+    if any(o["coin"] == r["base"] for o in op_all): skip(key, "already a trade on this coin", r, z); return
+    lim = LIMITS.get(z["kind"])
+    if lim is not None and sum(o["kind"] == z["kind"] for o in op_all) >= lim: skip(key, f"max {lim} × {z['name']} open", r, z); return
+    if equity() - MARGIN * len(op_all) < MARGIN: skip(key, "not enough free money for another trade", r, z); return
+    side = z.get("side", "LONG"); d = 1 if side == "LONG" else -1
+    tk = T.get(r["sym"]) or {}
+    fill = float((tk.get("ask") if d == 1 else tk.get("bid")) or 0)
+    sig = float(z["entry"])
+    # price checks are not final: the signal is re-checked every minute while the app still says "enter"
+    if not fill: PENDING[key] = (z["kind"], r["base"]); soft(key, "no live price from Kraken right now", r, z); return
+    if d * (fill - sig) / sig > MAX_SLIP:
+        PENDING[key] = (z["kind"], r["base"]); soft(key, f"price {fmt(fill)} is more than {MAX_SLIP * 100:g}% past the signal {fmt(sig)}; re-checking every minute", r, z); return
+    # target and stop are the signal's own price levels (as tested and as shown in the app), not re-based on the fill
+    tp = float(z["tp"]); stop = float(z["stop"]) if z.get("stop") else sig * (1 - d * 0.25)
+    if d * (tp - fill) <= 0 or d * (fill - stop) <= 0: skip(key, f"price {fmt(fill)} is already beyond the target or stop", r, z); return
+    tp_pct = abs(tp / fill - 1); st_pct = abs(stop / fill - 1)
+    now = int(time.time())
+    t = dict(key=key, coin=r["base"], sym=r["sym"], kind=z["kind"], name=z["name"], side=side, signal_entry=sig, entry=fill,
+             tp=tp, stop=stop, liq=fill * (1 - d * LIQ), margin=MARGIN, lev=LEV,
+             opened=now, deadline=now + int(float(z.get("hold", 5)) * 86400), last_check=now, status="open", mode=MODE)
+    if MODE != "paper":
+        raise SystemExit("Live trading is not enabled in this version. Set MODE=paper.")
+    PENDING.pop(key, None)
+    with LOCK:
+        con.execute(f"INSERT INTO trades({','.join(t)}) VALUES({','.join('?' * len(t))})", tuple(t.values()))
+        con.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?)", (key, now, "opened"))
+    dl = time.strftime("%a %d %b %H:%M", time.localtime(t["deadline"]))
+    tg(f"{'🟢' if d == 1 else '🔴'} {r['base']}: {side} opened ({MODE})\n{z['name']} · {MARGIN:.0f} € x{LEV:g}\n"
+       f"Entry {fmt(fill)} (signal {fmt(sig)})\nTarget {fmt(t['tp'])} ({'+' if d == 1 else '−'}{tp_pct * 100:.3g}%)\n"
+       f"Stop {fmt(t['stop'])} ({'−' if d == 1 else '+'}{st_pct * 100:.3g}%)\nTime limit {dl}\nOpen trades {len(op) + 1}/{SLOTS}")
 
 
 # ---------------------------------------------------------------- reports / commands
@@ -223,16 +270,23 @@ def watchdog():
     hb = int(kv("heartbeat") or 0)
     if hb and time.time() - hb > 900 and kv("wd_alert") != str(hb):
         kv("wd_alert", hb); tg(f"⚠️ Bot: no completed scan since {time.strftime('%H:%M', time.localtime(hb))}. Check the server (journalctl -u futures-bot -n 50).")
+    elif kv("wd_alert") not in (None, "", "0") and time.time() - hb < 300:
+        kv("wd_alert", "0"); tg("✅ Bot: scanning again.")
 
 
 def commands():
     off = int(kv("tg_offset") or 0)
+    if not off:                                             # first start: ignore commands queued before the bot existed
+        try:
+            u = requests.get(f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates", params={"offset": -1}, timeout=20).json().get("result") or []
+            if u: off = u[-1]["update_id"] + 1; kv("tg_offset", off)
+        except Exception as e: log("telegram init", type(e).__name__)
     while TG_TOKEN and TG_CHAT:
         try:
             r = requests.get(f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates", params={"offset": off, "timeout": 50}, timeout=60).json()
             watchdog()
             if not r.get("ok"):
-                log("telegram poll error", str(r)[:200]); time.sleep(30); continue
+                log("telegram poll error", safe(r)[:200]); time.sleep(30); continue
             for u in r.get("result", []):
                 off = u["update_id"] + 1; kv("tg_offset", off)
                 m = u.get("message") or {}
@@ -246,7 +300,7 @@ def commands():
                 elif c == "/trades": tg(trades_text())
                 elif c in ("/help", "/start"): tg("Commands:\n/status – account and open trades\n/pause – stop new trades\n/resume – trade again\n/trades – totals per strategy + last 10 trades\n/balance – Kraken futures wallet")
         except Exception as e:
-            log("telegram poll", e); time.sleep(10)
+            log("telegram poll", type(e).__name__, safe(e)[:150]); time.sleep(10)
 
 
 def trades_text():
@@ -272,7 +326,7 @@ def balance_text():
         w = kraken.Private(KEY, SECRET).wallet_usd()
         return f"Kraken futures wallet: {w['balance']:,.2f} USD (available margin {w['available']:,.2f} USD)"
     except Exception as e:
-        return f"Kraken key check failed: {e}"
+        return f"Kraken key check failed: {safe(e)}"
 
 
 def daily_report():
@@ -287,6 +341,8 @@ def main():
     if MODE != "paper":
         print("Only MODE=paper is supported in this version."); sys.exit(1)
     tg(f"🤖 Bot started ({MODE} mode). Account {equity():,.2f} € · {MARGIN:.0f} € x{LEV:g} per trade · max {SLOTS} open\n{balance_text()}\nSend /help for commands.")
+    kv("heartbeat", int(time.time()))                       # the first scan after a restart can take ~1 minute
+    threading.Thread(target=sender, daemon=True).start()
     threading.Thread(target=commands, daemon=True).start()
     fails = 0
     while True:
@@ -303,7 +359,7 @@ def main():
             log(f"scan ok: {len(scan.get('results', []))} markets, {len(open_trades())} open, {time.time() - t0:.0f}s")
         except SystemExit: raise
         except Exception as e:
-            fails += 1; log("loop error", e); traceback.print_exc()
+            fails += 1; log("loop error", type(e).__name__, safe(e)[:300])
             if fails == 5: tg(f"⚠️ Bot: 5 failed scans in a row ({type(e).__name__}: {str(e)[:150]}). It keeps retrying.")
         time.sleep(max(5, EVERY - (time.time() - t0)))
 

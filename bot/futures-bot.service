@@ -7,10 +7,17 @@ Wants=network-online.target
 User=bot
 WorkingDirectory=/opt/bot/app/bot
 EnvironmentFile=/opt/bot/.env
-Environment=BOT_DB=/opt/bot/bot.db PYTHONUNBUFFERED=1
+Environment=BOT_DB=/opt/bot/data/bot.db PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=+/bin/sh /opt/bot/app/bot/perms.sh
 ExecStart=/opt/bot/venv/bin/python /opt/bot/app/bot/bot.py
 Restart=always
 RestartSec=20
+# hardening: the bot can only write its data folder
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/bot/data
+ProtectHome=true
+PrivateTmp=true
 
 [Install]
 WantedBy=multi-user.target
