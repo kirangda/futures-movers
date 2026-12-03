@@ -86,14 +86,14 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
   <section class="card sec" id="hist"></section>
  </aside>
 </div>
-<section class="card sec"><h2>All 6 strategies for this coin</h2><p class="meta" style="margin:-4px 0 6px">✓ condition met · ✗ not met · → what has to happen next. Ranked by the 2-year backtest (Dec 2024 – Dec 2026).</p><div id="strat" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:0 12px"></div></section>
+<section class="card sec"><h2>All 5 strategies for this coin</h2><p class="meta" style="margin:-4px 0 6px">✓ condition met · ✗ not met · → what has to happen next. Ranked by the 2-year backtest (Dec 2024 – Dec 2026).</p><div id="strat" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:0 12px"></div></section>
 <section class="card sec" id="tracker"><h2>Signal tracker</h2>
 <p class="meta" id="trkmeta" style="margin:0"></p>
 <div id="trkcombo"></div><div class="trk-sb" id="trksb"></div>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h3 style="font:700 17px Archivo;margin:0">Daily result</h3><div class="chips" id="trkd" style="margin:0"><button data-d="combo" class="on">Combo</button><button data-d="all">All signals</button></div></div><p class="meta" style="margin:4px 0 6px" id="trkdnote">Combo trades closed per day (one trade at a time, #1–#3), each 1,000 € at 2x.</p>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h3 style="font:700 17px Archivo;margin:0">Daily result</h3><div class="chips" id="trkd" style="margin:0"><button data-d="combo" class="on">Combo</button><button data-d="all">All signals</button></div></div><p class="meta" style="margin:4px 0 6px" id="trkdnote">Combo trades closed per day (#1 Trend + dip + #2 Trend short, one trade at a time), each 1,000 € at 2x.</p>
 <div class="days" id="trkdays"></div>
 <h3 style="font:700 17px Archivo;margin:0 0 8px">Every Enter now signal</h3>
-<div class="chips" id="trkf"><button data-f="all" class="on">All</button><button data-f="combo">Combo ✓</button><button data-f="open">Open</button><button data-f="closed">Closed</button><button data-f="g1">Trend + dip</button><button data-f="g6">Trend short</button><button data-f="g2">Bollinger</button><button data-f="g3">RSI</button><button data-f="g4">Fib · 4h</button><button data-f="g5">Fib · 1h</button><button data-f="warn">With ⚠</button><button data-f="clean">No ⚠</button></div>
+<div class="chips" id="trkf"><button data-f="all" class="on">All</button><button data-f="combo">Combo ✓</button><button data-f="open">Open</button><button data-f="closed">Closed</button><button data-f="g1">Trend + dip</button><button data-f="g6">Trend short</button><button data-f="g2">Bollinger</button><button data-f="g3">RSI</button><button data-f="g4">Fib · 4h</button><button data-f="warn">With ⚠</button><button data-f="clean">No ⚠</button></div>
 <div id="trklist"></div><button class="btn" id="trkmore" style="margin-top:10px;display:none">Show more</button>
 </section>
 <section class="card sec" id="journal"><h2>Trade journal</h2>
@@ -115,7 +115,7 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 <h3 style="font:700 17px Archivo;margin:18px 0 6px">Closed trades</h3><div class="scroll"><table class="jr" id="jclosed"></table></div>
 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px"><button class="btn" id="jexp">Export CSV</button><label class="btn" style="display:inline-flex;align-items:center">Import CSV<input type="file" id="jimp" accept=".csv" style="display:none"></label><label style="font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px">Starting capital €<input id="jcap" type="number" value="1000" style="width:100px;font:16px Inter;min-height:40px;border:1px solid var(--rule);border-radius:8px;padding:0 8px;background:var(--bg);color:var(--ink)"></label></div>
 </section>
-<p class="note">Five setups, ranked by the 300-day backtest: #1 Trend + dip, #2 Bollinger reclaim, #3 RSI oversold, #4 4h Fib + 4h candle, #5 4h Fib + 1h candle. The live signals use exactly the backtest's rules. Target is +1.2% (about +1.1% after futures fees), with a time exit (10 days Fib, 5 days trend). Warnings show conditions that preceded every liquidation in testing; you decide. Position is 1,000 USDT at 2x = 2,000. Liquidation is shown as the price where 2x margin runs out; there is no stop loss. Direction weights the 1d trend most, then 4h, then 1h, plus candle patterns, chart patterns and where price sits in each Fib swing. The server scans KuCoin automatically every few minutes; Scan now runs one immediately. The Now price updates live every 5 seconds.</p>
+<p class="note">Five setups, ranked by the 2-year backtest (Dec 2024 – Dec 2026): #1 Trend + dip, #2 Trend + rally (short), #3 Bollinger reclaim, #4 RSI oversold, #5 4h Fib + 4h candle. The Combo (#1 + #2, one trade at a time) is what to follow. The live signals use exactly the backtest's rules. Target is 1.2% (about 1.1% after futures fees), with a time exit (10 days Fib, 5 days for the others). Warnings show conditions that preceded every liquidation in testing; skip signals with ⚠. Position is 1,000 USDT at 2x = 2,000. Liquidation is shown as the price where 2x margin runs out; there is no stop loss. The server scans KuCoin automatically every minute; Scan now runs one immediately. The Now price updates live every 5 seconds.</p>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
 <script>
@@ -218,8 +218,8 @@ function show(){
  document.getElementById('vd').innerHTML=`<span style="color:${L?'var(--up)':'var(--dn)'}">${L?'Leans up':'Leans down'}</span> <span class="pill ${L?'pu':'pd'}">${esc(r.conf)}</span>`;
  const p=r.p,nc=p?new Date(p.next_close*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):'';
  const tr_=p&&(p.kind==='trend'||p.kind==='trendS');const SG=p&&p.side==='SHORT'?'−':'+';
- const until=p&&p.next_close?new Date((p.next_close-(p.ctf==='1h'?3600:14400)+(p.ctf==='1h'?1200:3600))*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):'';
- const gone=`The entry window has passed (valid for ${p&&p.ctf==='1h'?'20 minutes':'1 hour'} after the signal candle closes, within 0.5% of the entry). Don't chase it; wait for the next setup.`;
+ const until=p&&p.next_close?new Date((p.next_close-14400+3600)*1000).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit'}):'';
+ const gone=`The entry window has passed (valid for 1 hour after the signal candle closes, within 0.5% of the entry). Don't chase it; wait for the next setup.`;
  const enterTxt=x=>`Enter ${p.side==='SHORT'?'SHORT':'long'} now near ${fx(p.entry)}, target ${fx(p.tp)} (${SG}1.2%). Close after ${p.hold} days if not reached. Valid until ${until}.`;
  const MSG={
   trend:{enter:()=>`Strong bounce: the 4h candle closed green above ${fx(p.lvl)}, where the dip started. `+enterTxt(),
@@ -249,7 +249,7 @@ function show(){
  <div class="tk"><small>${p&&p.state==='enter'?'Entry':tr_?(p.side==='SHORT'?'4h close needed below':'4h close needed above'):p&&p.kind==='boll'?'Lower band':p&&p.kind==='rsi'?'Last close':'Watch level'}</small><b style="color:var(--wait)">${fx(p?(p.state==='enter'?p.entry:(p.lvl||r.price)):null)}</b></div><div class="tk"><small>Target · ${p&&p.side==='SHORT'?'−':'+'}1.2%</small><b style="color:var(--up)">${p&&p.tp?fx(p.tp):'after entry'}</b></div><div class="tk"><small>Now · 24h <span id="live" style="color:var(--up)"></span></small><b id="nowpx">${fx(r.price)}</b> <span style="color:${r.chg>=0?'var(--up)':'var(--dn)'};font-weight:600">${pc(r.chg)}</span></div><div class="tk"><small>${p&&p.fail?'Setup off if close past':'Close by (time exit)'}</small><b style="color:var(--dn)">${p&&p.fail?fx(p.fail):p?new Date(Date.now()+p.hold*864e5).toLocaleDateString('de-DE',{day:'2-digit',month:'2-digit'}):'–'}</b></div>`;
  document.getElementById('tft').innerHTML=`<tr><th></th><th>Trend</th><th>RSI</th><th>Patterns · Fib</th></tr>`+['1d','4h','1h'].map(t=>{const p=[...r.cp[t],...r.ch[t]];return `<tr><td>${t}</td><td>${arrow(r.trend[t])}</td><td>${Math.round(r.rsi[t])}</td><td>${p.length?esc(p.join(', '))+'<br>':''}<span style="color:var(--mute)">${esc(fibPos(r.fibs[t]))}</span></td></tr>`}).join('');
  document.getElementById('notes').innerHTML=r.notes.map(n=>`<p style="margin:10px 0 0;font-size:14px;color:var(--dn)">${esc(n)}</p>`).join('');
- const LBL={trend:'4h close needed above',trendS:'4h close needed below',boll:'Lower Bollinger band',rsi:'Last 4h close',fib4h:'Fib level',fib1h:'Fib level'};
+ const LBL={trend:'4h close needed above',trendS:'4h close needed below',boll:'Lower Bollinger band',rsi:'Last 4h close',fib4h:'Fib level'};
  const PILL={enter:['Enter now','var(--upbg)','var(--up)'],touched:['At level · wait for close','var(--waitbg)','var(--wait)'],waiting:['Getting close','var(--waitbg)','var(--wait)'],
   weak:['Weak bounce · no entry','var(--bg)','var(--mute)'],missed:['Missed · window passed','var(--bg)','var(--mute)'],broken:['Level broken','var(--bg)','var(--mute)'],inactive:['Not active','var(--bg)','var(--mute)']};
  document.getElementById('strat').innerHTML=(r.checklist||[]).map(x=>{const s=st.find(y=>y.key===x.key),[pl,pbg,pfg]=PILL[x.status]||PILL.inactive,on=x.status!=='inactive';
@@ -362,8 +362,8 @@ jrender();jprices();
 
 /* ---------- signal tracker ---------- */
 const TK={data:null,f:'all',n:20,d:'combo'};
-const grp=s=>s.kind==='trend'?'Trend + dip':s.kind==='trendS'?'Trend + rally (short)':s.kind==='boll'?'Bollinger reclaim':s.kind==='rsi'?'RSI oversold':(s.kind==='fib1h'||/1h candle/.test(s.setup))?'4h Fib · 1h candle':'4h Fib · 4h candle';
-const EXPECT={'Trend + dip':'#1 · 2-year backtest 96% won, +2,556 €','Trend + rally (short)':'#2 · 2-year backtest 97% won, +1,125 € (year 2: −230 €)','Bollinger reclaim':'#3 · 2-year backtest 89% won, +635 €','RSI oversold':'#4 · 2-year backtest 90% won, +238 € (rare)','4h Fib · 4h candle':'#5 · 2-year backtest −952 €','4h Fib · 1h candle':'#6 · 2-year backtest wiped out'};
+const grp=s=>s.kind==='trend'?'Trend + dip':s.kind==='trendS'?'Trend + rally (short)':s.kind==='boll'?'Bollinger reclaim':s.kind==='rsi'?'RSI oversold':(s.kind==='fib1h'||/1h candle/.test(s.setup))?'4h Fib · 1h candle (removed)':'4h Fib · 4h candle';
+const EXPECT={'Trend + dip':'#1 · 2-year backtest 96% won, +2,556 €','Trend + rally (short)':'#2 · 2-year backtest 97% won, +1,125 € (year 2: −230 €)','Bollinger reclaim':'#3 · 2-year backtest 89% won, +635 €','RSI oversold':'#4 · 2-year backtest 90% won, +238 € (rare)','4h Fib · 4h candle':'#5 · 2-year backtest −952 €','4h Fib · 1h candle (removed)':'Removed from the app (wiped out in the 2-year test). Old signals only.'};
 const dayKey=ts=>new Date(ts*1000).toLocaleDateString('sv-SE');
 async function loadSignals(){try{const r=await fetch('/api/signals',{cache:'no-store'});if(!r.ok)return;TK.data=await r.json();renderTracker()}catch(e){}}
 function renderTracker(){
@@ -381,7 +381,7 @@ function renderTracker(){
   <div><small style="opacity:.7">Open now</small><b style="display:block;font:800 20px Archivo">${CB.open.length?esc(CB.open.join(', '))+' · '+(CB.open_pnl>=0?'+':'')+CB.open_pnl.toFixed(0)+' €':'none'}</b></div>
   <div><small style="opacity:.7">Liquidated</small><b style="display:block;font:800 20px Archivo;color:${CB.liq?'#ff6b55':'inherit'}">${CB.liq}</b></div></div>
   <small style="display:block;margin-top:8px;opacity:.7">${CB.trades} combo trades taken, ${CB.skipped.length} signals skipped because a trade was already open.</small></div>`;
- const G=['Trend + dip','Bollinger reclaim','RSI oversold','4h Fib · 4h candle','4h Fib · 1h candle'];
+ const G=['Trend + dip','Trend + rally (short)','Bollinger reclaim','RSI oversold','4h Fib · 4h candle'].concat(S.some(s=>grp(s)==='4h Fib · 1h candle (removed)')?['4h Fib · 1h candle (removed)']:[]);
  el.innerHTML=G.map(g=>{const a=S.filter(s=>grp(s)===g),c=a.filter(s=>s.status!=='open'),w=c.filter(s=>s.status==='target').length,tot=c.reduce((x,s)=>x+s.pnl,0),op=a.filter(s=>s.status==='open'),opl=op.reduce((x,s)=>x+s.pnl,0),lq=c.filter(s=>s.status==='liquidated').length;
   return `<div class="sbc"><h3>${esc(g)}</h3><span class="big" style="color:${tot>=0?'var(--up)':'var(--dn)'}">${c.length?(tot>=0?'+':'')+tot.toFixed(0)+' €':'–'}</span><small style="color:var(--mute);font-size:12px">${esc(EXPECT[g])}</small>
   <div class="row" style="margin-top:8px"><span>Win rate</span><b>${c.length?Math.round(w/c.length*100)+'% of '+c.length:'no closed trades'}</b></div>
@@ -389,7 +389,7 @@ function renderTracker(){
   <div class="row"><span>Open now</span><b>${op.length}${op.length?` · ${opl>=0?'+':''}${opl.toFixed(0)} €`:''}</b></div>
   <div class="row"><span>Liquidated</span><b style="color:${lq?'var(--dn)':'inherit'}">${lq}</b></div></div>`}).join('');
  const closed=S.filter(s=>s.status!=='open'&&(TK.d==='all'||TKN.has(s.id))),by={};
- document.getElementById('trkdnote').textContent=TK.d==='combo'?'Combo trades closed per day (one trade at a time, #1–#3), each 1,000 € at 2x.':'Every signal closed per day, each scored on its own as 1,000 € at 2x.';for(const s of closed){const k=dayKey(s.closed);(by[k]=by[k]||{p:0,n:0,w:0});by[k].p+=s.pnl;by[k].n++;by[k].w+=s.status==='target'}
+ document.getElementById('trkdnote').textContent=TK.d==='combo'?'Combo trades closed per day (#1 Trend + dip + #2 Trend short, one trade at a time), each 1,000 € at 2x.':'Every signal closed per day, each scored on its own as 1,000 € at 2x.';for(const s of closed){const k=dayKey(s.closed);(by[k]=by[k]||{p:0,n:0,w:0});by[k].p+=s.pnl;by[k].n++;by[k].w+=s.status==='target'}
  const ks=Object.keys(by).sort().reverse().slice(0,14),mx=Math.max(20,...ks.map(k=>Math.abs(by[k].p)));
  document.getElementById('trkdays').innerHTML=ks.length?ks.map(k=>{const v=by[k],pct=Math.abs(v.p)/mx*50,pos=v.p>=0;
   return `<div class="dy"><span>${new Date(k).toLocaleDateString('de-DE',{weekday:'short',day:'2-digit',month:'2-digit'})}</span><div class="bar" title="${v.n} trades, ${v.w} hit target"><i style="${pos?'left:50%':'right:50%'};width:${pct}%;background:${pos?'var(--up)':'var(--dn)'}"></i><i style="left:50%;width:1px;background:var(--mute);opacity:.5"></i></div><span style="color:${pos?'var(--up)':'var(--dn)'}">${pos?'+':''}${v.p.toFixed(0)} € <small style="color:var(--mute);font-weight:400">· ${v.n}</small></span></div>`}).join(''):'<p class="meta" style="margin:0">Days appear here as soon as the first signal closes.</p>';

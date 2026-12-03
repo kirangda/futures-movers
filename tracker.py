@@ -157,7 +157,7 @@ COMBO_KINDS = ("trend", "trendS")      # best bot in the 2-year test: #1 Trend +
 
 
 def combo(sig):
-    """Replay the combo rule on the logged signals: take the first #1-#3 'Enter now', then ignore every new
+    """Replay the combo rule on the logged signals: take the first #1/#2 'Enter now', then ignore every new
     signal until that trade has closed (target, time exit or liquidation). Same rule as the 2-year backtest (+3,910 EUR).
     Signals arriving in the same scan are taken in rank order (Trend + dip first)."""
     RANKS = {"trend": 1, "trendS": 2}

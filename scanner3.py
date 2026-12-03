@@ -138,7 +138,7 @@ def no_stop_history(h1, d):
                 stuck=len(mae_open), stuck_worst=float(max(mae_open) * 100) if mae_open else 0.0)
 
 
-# Results of the unified 300-day backtest (4 Feb - 1 Dec 2026, 185 futures coins, 1,000 EUR at 2x, +1.2% target,
+# Backtest results (2 years, 2 Dec 2024 - 2 Dec 2026, 185 futures coins, 1,000 EUR at 2x, 1.2% target,
 # one trade at a time, every trade followed on 1h candles). Rank = order the app prefers when several setups fire.
 # The live signal code below is the SAME logic as that backtest (same conditions, cooldowns and volume rule),
 # run on recent closed candles: a setup says "Enter now" when the backtest would have entered at this moment.
@@ -148,11 +148,10 @@ STRAT = {   # 2-year backtest, 2 Dec 2024 - 2 Dec 2026, 1,000 EUR at 2x, one tra
     "boll":   dict(rank=3, name="Bollinger reclaim",      hold=5,  won=89, profit=635,   dd=61,  side="LONG",  note="lost money in year 1"),
     "rsi":    dict(rank=4, name="RSI oversold",           hold=5,  won=90, profit=238,   dd=31,  side="LONG",  note="rare, lost money in year 1"),
     "fib4h":  dict(rank=5, name="4h Fib · 4h candle",     hold=10, won=92, profit=-952,  dd=96,  side="LONG",  note="lost money in both years"),
-    "fib1h":  dict(rank=6, name="4h Fib · 1h candle",     hold=10, won=92, profit=-1000, dd=100, side="LONG",  note="wiped out in testing"),
 }
 COMBO = ("trend", "trendS")     # best bot in the 2-year test: +3,910 EUR, both years positive, worst drop 27%
 STEP = {"1h": 3600, "4h": 14400}
-WINDOW = {"4h": 3600, "1h": 1200}          # how long an "Enter now" stays valid after the candle that triggered it
+WINDOW = {"4h": 3600}          # how long an "Enter now" stays valid after the candle that triggered it
 VOL_MIN = 5e6                               # 24h turnover (USDT) at the signal candle, as in the backtest
 LOOKBACK = 150                              # closed 4h candles replayed to rebuild cooldowns
 
@@ -319,23 +318,15 @@ def _swings(h, l, start):
 
 def fib_plays(V, price, dmap, vrank):
     """Exactly the backtest: up-leg of the last 120 4h candles (ending one candle before the touch), daily trend up,
-    first touch of 0.382/0.5/0.618 per swing; a 4h (or 1h) candle that wicks into the level and closes back above,
-    green, within the next 6 4h candles; cancelled if a candle closes below 0.786."""
-    d4 = V["4h"]; d1h = V["1h"]
+    first touch of 0.382/0.5/0.618 per swing; a 4h candle that wicks into the level and closes back above it, green,
+    within the next 6 4h candles; cancelled if a candle closes below 0.786. Closed 4h candles only."""
+    d4 = V["4h"]
     t, o, h, l, c, q = _arr(d4); n = len(c)
-    t1, o1, h1, l1, c1, q1 = _arr(d1h)
     if n < 200: return []
-    # The 4h candle that is still forming, rebuilt from its closed 1h candles: a level touched in this candle
-    # can already be confirmed by a 1h close (as in the backtest). Used for the 1h confirmation only.
-    fstart = t[-1] + 14400; sel = t1 >= fstart
-    if sel.any():
-        t = np.append(t, fstart); o = np.append(o, o1[sel][0]); h = np.append(h, h1[sel].max())
-        l = np.append(l, l1[sel].min()); c = np.append(c, c1[sel][-1]); q = np.append(q, q1[sel].sum())
-    nf = len(c)
     start = max(130, n - 40)
     sw = _swings(h, l, start - 1 - 10)
     used, events, pending = set(), [], []
-    for i in range(start - 10, nf):
+    for i in range(start - 10, n):
         s = sw.get(i - 1)
         if not s or not dmap.get(int(t[i] // 86400 * 86400), False) or not _vol_ok(q, i): continue
         H, L, sid = s; R = H - L; fail = H - 0.786 * R
@@ -343,36 +334,23 @@ def fib_plays(V, price, dmap, vrank):
             lvl = H - r * R
             if (sid, r) in used or l[i] > lvl: continue
             used.add((sid, r))
-            # 4h confirmation (closed 4h candles only)
             for k in range(i, min(n, i + 6)):
                 if c[k] < fail: break
-                if l[k] <= lvl and c[k] > lvl and c[k] > o[k]: events.append(("4h", r, lvl, fail, k, float(c[k]), float(t[k]) + 14400)); break
+                if l[k] <= lvl and c[k] > lvl and c[k] > o[k]: events.append((r, lvl, fail, k, float(c[k]), float(t[k]) + 14400)); break
             else:
-                if i < n and n - 1 - i < 6 and min(c[i:n]) >= fail: pending.append(("4h", r, lvl, fail))
-            # 1h confirmation inside the next 6 4h candles
-            j0 = int(np.searchsorted(t1, t[i])); jend = int(np.searchsorted(t1, t[i] + 6 * 14400)); hit = False
-            for k in range(j0, min(len(c1), jend)):
-                if c1[k] < fail: hit = True; break
-                if l1[k] <= lvl and c1[k] > lvl and c1[k] > o1[k]:
-                    events.append(("1h", r, lvl, fail, k, float(c1[k]), float(t1[k]) + 3600)); hit = True; break
-            if not hit and t[i] + 6 * 14400 > t1[-1] + 3600: pending.append(("1h", r, lvl, fail))
+                if n - 1 - i < 6 and min(c[i:n]) >= fail: pending.append((r, lvl, fail))
     out = []
-    for ctf, r, lvl, fail, k, e, closed_at in events:
-        if (ctf == "4h" and k == n - 1) or (ctf == "1h" and k == len(c1) - 1):
-            key = "fib4h" if ctf == "4h" else "fib1h"
-            row = _row(key, name=f"4h Fib {r} · {ctf} candle", ctf=ctf, r=r, lvl=lvl, fail=fail,
-                       next_close=(int(t1[-1] if ctf == "1h" else t[-1]) // STEP[ctf] + 2) * STEP[ctf])
-            _entry_state(row, e, price, closed_at, WINDOW[ctf]); out.append(row)
-    for ctf, r, lvl, fail in pending:
-        key = "fib4h" if ctf == "4h" else "fib1h"
-        if any(z["kind"] == key and z["r"] == r for z in out): continue
-        row = _row(key, name=f"4h Fib {r} · {ctf} candle", ctf=ctf, r=r, lvl=lvl, fail=fail, state="touched",
-                   next_close=(int(t1[-1] if ctf == "1h" else t[-1]) // STEP[ctf] + 2) * STEP[ctf])
-        out.append(row)
+    nxt = (int(t[-1]) // 14400 + 2) * 14400
+    for r, lvl, fail, k, e, closed_at in events:
+        if k == n - 1:
+            row = _row("fib4h", name=f"4h Fib {r} · 4h candle", ctf="4h", r=r, lvl=lvl, fail=fail, next_close=nxt)
+            _entry_state(row, e, price, closed_at, WINDOW["4h"]); out.append(row)
+    for r, lvl, fail in pending:
+        if any(z["r"] == r for z in out): continue
+        out.append(_row("fib4h", name=f"4h Fib {r} · 4h candle", ctf="4h", r=r, lvl=lvl, fail=fail, state="touched", next_close=nxt))
     for row in out:
         if vrank is None or vrank > 40:
             row["warn"].append("Fib setups lost money on smaller coins in testing (only OK on the 40 most-traded coins).")
-        if row["kind"] == "fib1h": row["warn"].append("4h Fib with 1h confirmation lost money in the 300-day test. Small size only.")
     return out
 
 
@@ -426,8 +404,6 @@ def checklist(V, F, price, up_daily, vrank, SU):
                   dict(label="Among the 40 most-traded coins (Fib lost money on smaller ones)", ok=vrank is not None and vrank <= 40, value=f"#{int(vrank)}" if vrank else "–"),
                   vol],
     }
-    rows["fib1h"] = [dict(x) for x in rows["fib4h"]]
-    rows["fib1h"][3] = dict(label="Then: a 1h candle wicks into it and closes back above it, green", ok=None, value="")
     for key in rows:                                  # plain Python booleans (numpy bools break "is False")
         for x in rows[key]:
             if x["ok"] is not None: x["ok"] = bool(x["ok"])
@@ -489,15 +465,14 @@ def analyse(src, sym, base, meta):
         "boll":  lambda z: ("Rule: a 4h candle closes below the lower Bollinger band (20, 2), then the next 4h candle closes green back inside the band, while the 4h EMA50 is above the EMA200. Enter right after that green close."),
         "rsi":   lambda z: (f"Rule: a 4h candle closes with RSI(14) below 30 while price is above the 4h EMA200. Enter right after that close. RSI now: {z['rsi']:.0f}."),
         "fib4h": lambda z: (f"Price pulls back to the 4h Fib {z['r']} ({z['lvl']:.6g}) of an up-leg while the daily trend is up. Enter only when a 4h candle wicks into it and closes back above it, green."),
-        "fib1h": lambda z: (f"Same 4h Fib {z['r']} level ({z['lvl']:.6g}), confirmed by a 1h candle that wicks into it and closes back above it, green."),
     }
     strategies = []
     for key in sorted(STRAT, key=lambda k: STRAT[k]["rank"]):
         z = next((x for x in SU if x["kind"] == key), None)
         if not z: continue
         st = STRAT[key]
-        t = (TXT[key](z) + f" Target +1.2%, close after {st['hold']} days if not reached. "
-             f"300-day test: {st['won']}% won, {st['profit']:+,} € on 1,000 € at 2x, worst drop {st['dd']}% ({st['note']}).")
+        t = (TXT[key](z) + f" Target {'+' if st['side'] == 'LONG' else '−'}1.2%, close after {st['hold']} days if not reached. "
+             f"2-year test: {st['won']}% won, {st['profit']:+,} € on 1,000 € at 2x, worst drop {st['dd']}% ({st['note']}).")
         strategies.append(dict(name=z["name"], kind="confirm", key=key, rank=st["rank"], text=t, lvl=z.get("lvl") or price,
                                state=z["state"], entry=z.get("entry"), tp=z.get("tp"), size=CAPITAL * LEV,
                                liq=liq(z.get("entry") or z.get("lvl") or price, z["side"]), warn=z["warn"], side=z["side"], combo=key in COMBO))
