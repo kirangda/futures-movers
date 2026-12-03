@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 scan3.json
+__pycache__/
+*.db

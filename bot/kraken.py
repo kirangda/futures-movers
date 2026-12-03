@@ -1,0 +1,72 @@
+"""Minimal Kraken Futures (Kraken Pro derivatives) REST client.
+Public: tickers, 1-minute candles. Private (needs the API key): accounts (wallet balance).
+Order placement is NOT part of paper mode and is added only for the live phase."""
+import base64, hashlib, hmac, time, urllib.parse
+import requests
+
+BASE = "https://futures.kraken.com"
+S = requests.Session()
+
+
+def _get(path, **p):
+    for a in range(3):
+        try:
+            r = S.get(BASE + path, params=p, timeout=15)
+            if r.status_code == 200: return r.json()
+        except Exception:
+            pass
+        time.sleep(1 + a)
+    raise RuntimeError(f"Kraken GET {path} failed")
+
+
+def tickers():
+    """{symbol: ticker dict} for every perpetual (bid, ask, last, markPrice, ...)."""
+    return {t["symbol"]: t for t in _get("/derivatives/api/v3/tickers")["tickers"]}
+
+
+def candles_1m(sym, since):
+    """1-minute candles (t in seconds, o, h, l, c) from `since` until now; max 2000 per call, paged."""
+    out, frm, now = [], int(since), int(time.time())
+    while frm < now:
+        to = min(now, frm + 60 * 1999)
+        d = _get(f"/api/charts/v1/trade/{sym}/1m", **{"from": frm, "to": to}).get("candles", [])
+        out += [(c["time"] / 1000, float(c["open"]), float(c["high"]), float(c["low"]), float(c["close"])) for c in d]
+        frm = to
+    seen, res = set(), []
+    for c in sorted(out):
+        if c[0] not in seen: seen.add(c[0]); res.append(c)
+    return res
+
+
+class Private:
+    """Signed requests. Kraken: Authent = base64(HMAC-SHA512(base64decode(secret), SHA256(postData + nonce + endpointPath)))."""
+    def __init__(self, key, secret):
+        self.key, self.secret = key.strip(), secret.strip(); self.prefix = None   # learned on first call
+
+    def _signed(self, method, path, params=None):
+        params = params or {}
+        post = urllib.parse.urlencode(params)
+        last = None
+        for prefix in ([self.prefix] if self.prefix is not None else ["", "/derivatives"]):
+            nonce = str(int(time.time() * 1000))
+            msg = (post + nonce + prefix + path).encode()
+            sig = hmac.new(base64.b64decode(self.secret), hashlib.sha256(msg).digest(), hashlib.sha512).digest()
+            h = {"APIKey": self.key, "Nonce": nonce, "Authent": base64.b64encode(sig).decode()}
+            url = BASE + "/derivatives" + path + (("?" + post) if post and method == "GET" else "")
+            r = S.request(method, url, headers=h, data=post if method == "POST" else None, timeout=15)
+            j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"result": "error", "error": r.text[:200]}
+            if j.get("result") == "success":
+                self.prefix = prefix; return j
+            last = j
+            if "authenticationError" not in str(j) and "apiKey" not in str(j): break
+        raise RuntimeError(f"Kraken {path}: {last}")
+
+    def accounts(self):
+        return self._signed("GET", "/api/v3/accounts")
+
+    def wallet_usd(self):
+        """Balance and free margin of the multi-collateral (flex) futures wallet, in USD."""
+        a = self.accounts().get("accounts", {})
+        f = a.get("flex") or {}
+        return dict(balance=float(f.get("balanceValue") or f.get("portfolioValue") or 0),
+                    available=float(f.get("availableMargin") or 0), raw_keys=sorted(a.keys()))

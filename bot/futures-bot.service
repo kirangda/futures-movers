@@ -1,0 +1,16 @@
+[Unit]
+Description=Futures movers trading bot (Kraken Pro)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=bot
+WorkingDirectory=/opt/bot/app/bot
+EnvironmentFile=/opt/bot/.env
+Environment=BOT_DB=/opt/bot/bot.db PYTHONUNBUFFERED=1
+ExecStart=/opt/bot/venv/bin/python /opt/bot/app/bot/bot.py
+Restart=always
+RestartSec=20
+
+[Install]
+WantedBy=multi-user.target
