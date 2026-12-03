@@ -49,11 +49,16 @@ except Exception: pass
 PUSHLOG = []      # last alerts sent, shown in the app
 
 
+NTFY_PAUSE = [0.0]
+
+
 def push(title, body, tags=""):
     """Send a phone notification through ntfy (JSON publish, so emoji/umlauts are safe) and/or Telegram."""
     if not (NTFY_TOPIC or (TG_TOKEN and TG_CHAT)): return None
-    ok, info = None, []
-    if NTFY_TOPIC:
+    ok, info, sent = None, [], []
+    if NTFY_TOPIC and time.time() < NTFY_PAUSE[0]:
+        info.append("ntfy skipped (daily limit reached)")
+    elif NTFY_TOPIC:
         msg = {"topic": NTFY_TOPIC, "title": title, "message": body, "priority": 4,
                "tags": [t for t in tags.split(",") if t]}
         if APP_URL: msg["click"] = APP_URL
@@ -69,17 +74,21 @@ def push(title, body, tags=""):
                     mask = tp if len(tp) <= 6 else f"{tp[:3]}…{tp[-3:]}"
                     last = f"ntfy 200 · delivered to topic '{mask}' ({len(tp)} letters) · id {mid}"; break
                 last = f"ntfy {r.status_code}: {r.text.strip()[:120]}"
-                if r.status_code not in (429, 500, 502, 503, 504) or "42908" in r.text or "daily" in r.text: break   # daily quota: retrying can't help
+                if "42908" in r.text or "daily" in r.text:
+                    NTFY_PAUSE[0] = time.time() + 6 * 3600; break        # daily quota: retrying can't help, pause ntfy 6h
+                if r.status_code not in (429, 500, 502, 503, 504): break   # daily quota: retrying can't help
             except Exception as e:
                 last = f"ntfy error {type(e).__name__}"
             time.sleep(3 * (attempt + 1))
-        info.append(last + (f" (after {attempt + 1} tries)" if attempt else ""))
+        info.append(last[:60] + (f" (after {attempt + 1} tries)" if attempt else ""))
+        sent.append(ok)
     if TG_TOKEN and TG_CHAT:
         try:
             r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", timeout=10,
                               json={"chat_id": TG_CHAT, "text": f"{title}\n{body}" + (f"\n{APP_URL}" if APP_URL else ""), "disable_web_page_preview": True})
-            ok = (ok is not False) and r.status_code == 200; info.append(f"telegram {r.status_code}")
-        except Exception as e: ok = False; info.append(f"telegram error {type(e).__name__}")
+            sent.append(r.status_code == 200); info.append("telegram ✓" if r.status_code == 200 else f"telegram {r.status_code}: {r.text[:80]}")
+        except Exception as e: sent.append(False); info.append(f"telegram error {type(e).__name__}")
+    ok = any(sent)                      # delivered if at least one channel worked
     PUSHLOG.insert(0, {"t": int(time.time()), "title": title, "ok": bool(ok), "info": ", ".join(info)}); del PUSHLOG[20:]
     print("push:", title, info, flush=True)
     return ok
