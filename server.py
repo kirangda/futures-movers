@@ -106,6 +106,7 @@ def push_new_entries(d):
             SEEN.add(key); changed = True
             side = z.get("side", r["dir"])
             body = f"{z['name']} · {side} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} ({'+' if side == 'LONG' else '−'}1.2%) · close by {z.get('hold', 5)} days"
+            if z.get("stop"): body += f"\nSafety stop: {z['stop']:.6g} (+25%)"
             if z.get("warn"): body += "\n⚠ " + "\n⚠ ".join(z["warn"])
             push(f"{r['base']}: enter {side.lower()} now" + (" ⚠" if z.get("warn") else ""), body,
                  "warning" if z.get("warn") else ("chart_with_upwards_trend" if side == "LONG" else "chart_with_downwards_trend"))

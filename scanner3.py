@@ -15,7 +15,8 @@ KR_RES = {"1h": ("1h", 3600), "4h": ("4h", 14400), "1d": ("1d", 86400)}
 CAPITAL, LEV = 1000.0, 2.0
 FEE_RT = 0.0010                  # Kraken futures: 0.05% taker in + 0.05% out (spread comes on top)
 TP = 0.012                       # 1.2% price move (~1.1% net after fees)
-MIN_VOL = 2_000_000              # 24h volume rule (USD), same as in the Kraken test
+MIN_VOL = 1_000_000              # 24h volume rule (USD), same as in the Kraken test
+SHORT_STOP = 0.25                # safety stop on every short: close if price rises 25% above the entry
 EXCL = {"USDC", "USDT", "DAI", "TUSD", "FDUSD", "USDD", "PYUSD", "XAUT", "PAXG", "EUR", "USDE", "USD1"}
 STOCKS = {"GOOGL", "TSLA", "META", "AAPL", "NVDA", "MSFT", "AMZN", "COIN", "MSTR", "SPY", "QQQ", "HOOD", "CRCL", "NFLX", "AMD"}
 ETFS = {"SOXS", "SOXL", "TQQQ", "SQQQ", "SPXL", "SPXS", "TSLL", "NVDL", "MSTU", "MSTZ"}
@@ -194,15 +195,16 @@ def no_stop_history(h1, d):
 # one trade at a time, every trade followed on 1h candles). Rank = order the app prefers when several setups fire.
 # The live signal code below is the SAME logic as that backtest (same conditions, cooldowns and volume rule),
 # run on recent closed candles: a setup says "Enter now" when the backtest would have entered at this moment.
-STRAT = {   # Kraken Pro 3-year test (4 Dec 2023 - 3 Dec 2026), 178 EU perps (crypto, stocks, commodities), 2M USD volume rule,
-            # 1,000 EUR at 2x, every signal scored on its own with real costs (0.05% taker in, 0.02% maker at target, half the spread per market order)
-    "trend":  dict(rank=1, name="Trend + dip",            hold=5,  won=94.6, avg=4.6,  n=316,  liq=0,  side="LONG",  note="positive all 3 years; best 07-23 Berlin; skip ⚠"),
-    "trendS": dict(rank=2, name="Trend + rally (short)",  hold=5,  won=97.4, avg=10.0, n=115,  liq=0,  side="SHORT", note="lost a little in the last year; skip ⚠"),
-    "boll":   dict(rank=3, name="Bollinger reclaim",      hold=5,  won=87.9, avg=-1.8, n=1233, liq=0,  side="LONG",  note="lost money after costs"),
-    "rsi":    dict(rank=4, name="RSI oversold",           hold=5,  won=90.5, avg=1.6,  n=95,   liq=0,  side="LONG",  note="about break-even, rare"),
-    "fib4h":  dict(rank=5, name="4h Fib · 4h candle",     hold=10, won=92.6, avg=-1.1, n=7975, liq=26, side="LONG",  note="21:11 rules: lost money, 26 liquidations"),
+STRAT = {   # Kraken Pro 3-year test (4 Dec 2023 - 3 Dec 2026), 178 EU perps (crypto, stocks, commodities), 1M USD volume rule,
+            # 1,000 EUR at 2x, every signal scored on its own with real costs (0.05% taker in, 0.02% maker at target, half the spread
+            # per market order); shorts with a -25% safety stop
+    "trend":  dict(rank=1, name="Trend + dip",            hold=5,  won=95.2, avg=5.9,  n=433,  liq=0,  side="LONG",  note="07-23 Berlin: +13.0 EUR per trade, positive all 3 years; skip ⚠"),
+    "trendS": dict(rank=2, name="Trend + rally (short)",  hold=5,  won=96.6, avg=7.6,  n=178,  liq=0,  side="SHORT", note="with the -25% safety stop (3 stops in 3 years); skip ⚠"),
+    "boll":   dict(rank=3, name="Bollinger reclaim",      hold=5,  won=87.5, avg=-5.2, n=1750, liq=0,  side="LONG",  note="lost money after costs"),
+    "rsi":    dict(rank=4, name="RSI oversold",           hold=5,  won=87.9, avg=-5.7, n=149,  liq=0,  side="LONG",  note="lost money after costs"),
+    "fib4h":  dict(rank=5, name="4h Fib · 4h candle",     hold=10, won=92.6, avg=-1.1, n=7975, liq=26, side="LONG",  note="21:11 rules, tested at 2M: lost money, 26 liquidations"),
 }
-COMBO = ("trend", "trendS")     # Kraken 3-year test (2M rule): self-trading 07-23 +2,138 EUR, 24/7 bot +1,293 EUR
+COMBO = ("trend", "trendS")     # Kraken 3-year test (1M rule, -25% stop on shorts): self-trading 07-23 +2,534 EUR, 24/7 bot +2,046 EUR
 STEP = {"1h": 3600, "4h": 14400}
 WINDOW = {"4h": 3600}          # how long an "Enter now" stays valid after the candle that triggered it
 VOL_MIN = MIN_VOL                           # 24h turnover (USD) at the signal candle, as in the backtest
@@ -221,6 +223,7 @@ def _entry_state(row, e, price, closed_at, window):
     """Valid only shortly after the trigger candle closed and while price is within 0.5% of the entry."""
     d = 1 if row.get("side", "LONG") == "LONG" else -1
     row.update(state="enter", entry=e, tp=e * (1 + d * TP))
+    if d == -1: row["stop"] = e * (1 + SHORT_STOP)        # shorts only: a squeeze would otherwise liquidate
     mv = d * (price - e) / e
     if time.time() - closed_at > window or mv >= 0.005: row.update(state="missed")
     elif mv <= -0.01: row.update(state="touched")
@@ -518,7 +521,8 @@ def analyse(src, sym, base, meta):
              + f"Kraken 3-year test: {st['won']}% won, {st['avg']:+.1f} € per trade on 1,000 € at 2x after costs, {st['n']} trades, {st['liq']} liquidations ({st['note']}).")
         strategies.append(dict(name=z["name"], kind="confirm", key=key, rank=st["rank"], text=t, lvl=z.get("lvl") or price,
                                state=z["state"], entry=z.get("entry"), tp=z.get("tp"), size=CAPITAL * LEV,
-                               liq=liq(z.get("entry") or z.get("lvl") or price, z["side"]), warn=z["warn"], side=z["side"], combo=key in COMBO))
+                               liq=liq(z.get("entry") or z.get("lvl") or price, z["side"]), warn=z["warn"], side=z["side"], combo=key in COMBO,
+                               stop=((z.get("entry") or z.get("lvl") or price) * (1 + SHORT_STOP)) if z["side"] == "SHORT" else None))
 
     hist = no_stop_history(D["1h"], d)
     out = dict(sym=sym, base=base, src=src, price=price, chg=meta["chg"], vol=meta["vol"], funding=meta.get("funding"), spread=meta.get("spread"), cat=meta.get("cat"),

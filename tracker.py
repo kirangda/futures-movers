@@ -110,7 +110,8 @@ def record(results, now=None):
                                     kind=z.get("kind", "fib"), side=side, entry=e, tp=float(z["tp"]),
                                     liq=e * (1 - d * LIQ), hold=float(z.get("hold", 5)), warn=list(z.get("warn") or []),
                                     opened=int(now), status="open", closed=None, exit=None, pnl_pct=0.0, pnl=0.0,
-                                    best=0.0, worst=0.0, last=e, spread=float(r.get("spread") or 0.0)))
+                                    best=0.0, worst=0.0, last=e, spread=float(r.get("spread") or 0.0),
+                                    stop=float(z["stop"]) if z.get("stop") else None))
                 keys.add(key); added += 1
         if added: STATE["dirty"] = True
     return added
@@ -121,7 +122,7 @@ def cost(s, status):
     order (0.02% maker), other exits market (0.05% + half the spread). Old KuCoin trades: 0.08% round trip."""
     if not s["sym"].startswith("PF_"): return FEE_RT
     sp = s.get("spread") or 0.0
-    return 0.0005 + sp / 2 + (0.0002 if status == "target" else 0.0005 + sp / 2)
+    return 0.0005 + sp / 2 + (0.0002 if status == "target" else 0.0005 + sp / 2 + (0.0005 if status == "stopped" else 0.0))
 
 
 def update(get_candles, now=None):
@@ -146,6 +147,7 @@ def update(get_candles, now=None):
             adv = (e - l) / e if d == 1 else (h - e) / e
             fav = (h - e) / e if d == 1 else (e - l) / e
             s["worst"] = max(s["worst"], adv * 100); s["best"] = max(s["best"], fav * 100)
+            if s.get("stop") and ((l <= s["stop"]) if d == 1 else (h >= s["stop"])): res = ("stopped", s["stop"], int(t) + 1800); break
             if adv >= LIQ: res = ("liquidated", s["liq"], int(t) + 1800); break
             if (h >= s["tp"]) if d == 1 else (l <= s["tp"]): res = ("target", s["tp"], int(t) + 1800); break
         last = float(df.c.values[-1]); s["last"] = last
@@ -190,7 +192,7 @@ def combo(sig):
             "wins": sum(s["status"] == "target" for s in closed), "liq": sum(s["status"] == "liquidated" for s in closed),
             "pnl": round(sum(s["pnl"] for s in closed), 2), "open_pnl": round(sum(s["pnl"] for s in T if s["status"] == "open"), 2),
             "open": [by[i]["coin"] for i in taken if by[i]["status"] == "open"],
-            "backtest": {"profit": 2138, "days": 1095, "per_day": 1.95, "won": 97, "dd": 29, "bot": 1293}}
+            "backtest": {"profit": 2534, "days": 1095, "per_day": 2.31, "won": 96, "dd": 28, "bot": 2046}}
 
 
 def summary():
