@@ -76,9 +76,7 @@ def universe(src):
                              spread=((t["ask"] - t["bid"]) / t["last"]) if t.get("ask") and t.get("bid") and t.get("last") else None))
         c = pd.DataFrame(rows)
         c["vrank"] = c.vol.rank(ascending=False, method="min")
-        c = c[(c.vol >= MIN_VOL) & (c["last"] > 0)]
-        top = pd.concat([c.nlargest(8, "chg"), c.nsmallest(4, "chg"), c.nlargest(6, "vol")]).drop_duplicates("sym")
-        return top
+        return c[(c.vol >= MIN_VOL) & (c["last"] > 0)]       # every EU market that passes the volume rule (as in the backtest)
     if src == "futures":
         c = pd.DataFrame(jget(FUT, "/api/v1/contracts/active"))
         c = c[(c.quoteCurrency == "USDT") & c.symbol.str.endswith("USDTM")].copy()
@@ -479,15 +477,16 @@ def chart_data(src, sym, tf, closed, n):
 
 def analyse(src, sym, base, meta):
     D = {tf: candles(src, sym, tf) for tf in ("1h", "4h", "1d")}
-    if len(D["1h"]) < 300 or len(D["4h"]) < 60 or len(D["1d"]) < 30: return None
+    # new listings (e.g. ANTx) are shown once they have ~5 days of history; each strategy checks its own minimum
+    if len(D["1h"]) < 120 or len(D["4h"]) < 30 or len(D["1d"]) < 5: return None
     v1h = D["1h"].iloc[-300:].reset_index(drop=True)
     lp = live_price(src, sym)
     V = {"1h": v1h, "4h": D["4h"], "1d": D["1d"]}
     price = lp or v1h.c.iloc[-1]
     tr = {tf: trend(V[tf]) for tf in V}
     F = {"1h": fib(V["1h"], 120), "4h": fib(V["4h"], 120), "1d": fib(V["1d"], 90)}
-    CP = {tf: candle_patterns(V[tf]) for tf in V}
-    CH = {tf: chart_patterns(V[tf]) for tf in V}
+    CP = {tf: (candle_patterns(V[tf]) if len(V[tf]) >= 10 else []) for tf in V}
+    CH = {tf: (chart_patterns(V[tf]) if len(V[tf]) >= 60 else []) for tf in V}     # too little history: no pattern detection
     R = {tf: float(rsi(V[tf].c).iloc[-1]) for tf in V}
 
     sc, notes = 0.0, []
@@ -548,7 +547,8 @@ def run():
         except Exception as e: print("skip", r.sym, e, file=sys.stderr)
     with ThreadPoolExecutor(max_workers=6) as ex:
         res = [a for a in ex.map(one, list(top.itertuples())) if a]
-    res.sort(key=lambda a: a["chg"], reverse=True)
+    pri = lambda a: RANK.get((a.get("primary") or {}).get("state"), 9) if (a.get("primary") or {}).get("state") in ("enter", "touched") else 9
+    res.sort(key=lambda a: (pri(a), -a["chg"]))          # active setups first, then by 24h change
     return dict(ts=int(time.time()), src=src, lev=LEV, capital=CAPITAL, tp=TP, results=res)
 
 
