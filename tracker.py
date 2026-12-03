@@ -45,8 +45,15 @@ def load():
         try: data = json.load(open(LOCAL))
         except Exception: data = []
         if STATE["store"] != "github": STATE["store"] = "local"
+    # "4h Fib · 1h candle" was removed from the app: drop its trades that are still open (closed ones stay as history)
+    removed = lambda x: x.get("status") == "open" and (x.get("kind") == "fib1h" or "1h candle" in x.get("setup", ""))
+    gone = [x for x in data if removed(x)]
     with LOCK:
-        SIGNALS[:] = data
+        SIGNALS[:] = [x for x in data if not removed(x)]
+        if gone: STATE["dirty"] = True
+    if gone:
+        print(f"tracker: removed {len(gone)} open '4h Fib · 1h candle' trades:", [x.get("coin") for x in gone], flush=True)
+        save(force=True)
 
 
 def _ensure_branch():
