@@ -1,17 +1,23 @@
 """Minimal Kraken Futures (Kraken Pro derivatives) REST client.
 Public: tickers, 1-minute candles. Private (needs the API key): accounts (wallet balance).
 Order placement is NOT part of paper mode and is added only for the live phase."""
-import base64, hashlib, hmac, time, urllib.parse
+import base64, hashlib, hmac, threading, time, urllib.parse
 import requests
 
 BASE = "https://futures.kraken.com"
-S = requests.Session()
+_TL = threading.local()
+
+
+def _s():
+    """One HTTP session per thread (the main loop and the Telegram command thread never share one)."""
+    if not hasattr(_TL, "s"): _TL.s = requests.Session()
+    return _TL.s
 
 
 def _get(path, **p):
     for a in range(3):
         try:
-            r = S.get(BASE + path, params=p, timeout=15)
+            r = _s().get(BASE + path, params=p, timeout=15)
             if r.status_code == 200: return r.json()
         except Exception:
             pass
@@ -53,7 +59,7 @@ class Private:
             sig = hmac.new(base64.b64decode(self.secret), hashlib.sha256(msg).digest(), hashlib.sha512).digest()
             h = {"APIKey": self.key, "Nonce": nonce, "Authent": base64.b64encode(sig).decode()}
             url = BASE + "/derivatives" + path + (("?" + post) if post and method == "GET" else "")
-            r = S.request(method, url, headers=h, data=post if method == "POST" else None, timeout=15)
+            r = _s().request(method, url, headers=h, data=post if method == "POST" else None, timeout=15)
             j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"result": "error", "error": r.text[:200]}
             if j.get("result") == "success":
                 self.prefix = prefix; return j

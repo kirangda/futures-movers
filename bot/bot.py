@@ -120,17 +120,20 @@ def manage_exits(T):
             C = kraken.candles_1m(t["sym"], t["last_check"] - 60)
         except Exception as e:
             log("candles failed", t["sym"], e); continue
-        res = None
+        res = None; pre_deadline = None
         for ts, o, h, l, c in C:
             if ts < t["opened"]: continue                       # minute of the entry (and earlier) holds pre-entry prices
             if ts >= t["deadline"]: break
+            pre_deadline = c
             if (l <= t["stop"]) if d == 1 else (h >= t["stop"]): res = ("stopped", t["stop"], ts + 30); break
             if (l <= t["liq"]) if d == 1 else (h >= t["liq"]): res = ("liquidated", t["liq"], ts + 30); break
             if (h >= t["tp"]) if d == 1 else (l <= t["tp"]): res = ("target", t["tp"], ts + 30); break
         if res is None and now >= t["deadline"]:
             tk = T.get(t["sym"]) or {}
             px = float((tk.get("bid") if d == 1 else tk.get("ask")) or tk.get("last") or 0)
-            if px: res = ("time exit", px, now)
+            if now - t["deadline"] > 300 and pre_deadline:      # bot was down at the deadline: use the last price before it
+                px = pre_deadline; res = ("time exit", px, t["deadline"])
+            elif px: res = ("time exit", px, now)
         if res: close(t, *res)
         else:
             last = max([ts for ts, *_ in C], default=t["last_check"])
@@ -153,6 +156,14 @@ def skip(key, why, r, z, notify=True):
     if notify: tg(f"⏭ {r['base']} {z['name']} {z.get('side', '').lower()} skipped: {why}")
 
 
+SOFT = set()
+
+
+def soft(key, why, r, z):
+    """Temporary skip: told once, but the signal stays eligible while the scanner shows it as 'enter'."""
+    if key not in SOFT: SOFT.add(key); tg(f"⏳ {r['base']} {z['name']} {z.get('side', '').lower()} not entered yet: {why}")
+
+
 def open_entries(scan, T):
     for _, r, z in candidates(scan):
         sid = int(z["at_close"]) if z.get("at_close") else f"{z['entry']:.8g}"
@@ -170,13 +181,17 @@ def open_entries(scan, T):
         side = z.get("side", "LONG"); d = 1 if side == "LONG" else -1
         tk = T.get(r["sym"]) or {}
         fill = float((tk.get("ask") if d == 1 else tk.get("bid")) or 0)
-        if not fill: skip(key, "no live price from Kraken", r, z); continue
         sig = float(z["entry"])
-        if d * (fill - sig) / sig > MAX_SLIP: skip(key, f"price ran away ({fmt(fill)} vs signal {fmt(sig)})", r, z); continue
-        tp_pct = abs(float(z["tp"]) / sig - 1); st_pct = abs(float(z["stop"]) / sig - 1) if z.get("stop") else 0.25
+        # price checks are not final: the signal is re-checked every minute while the app still says "enter"
+        if not fill: soft(key, "no live price from Kraken right now", r, z); continue
+        if d * (fill - sig) / sig > MAX_SLIP: soft(key, f"price {fmt(fill)} is more than {MAX_SLIP * 100:g}% past the signal {fmt(sig)}; re-checking every minute", r, z); continue
+        # target and stop are the signal's own price levels (as tested and as shown in the app), not re-based on the fill
+        tp = float(z["tp"]); stop = float(z["stop"]) if z.get("stop") else sig * (1 - d * 0.25)
+        if d * (tp - fill) <= 0 or d * (fill - stop) <= 0: skip(key, f"price {fmt(fill)} is already beyond the target or stop", r, z); continue
+        tp_pct = abs(tp / fill - 1); st_pct = abs(stop / fill - 1)
         now = int(time.time())
         t = dict(key=key, coin=r["base"], sym=r["sym"], kind=z["kind"], name=z["name"], side=side, signal_entry=sig, entry=fill,
-                 tp=fill * (1 + d * tp_pct), stop=fill * (1 - d * st_pct), liq=fill * (1 - d * LIQ), margin=MARGIN, lev=LEV,
+                 tp=tp, stop=stop, liq=fill * (1 - d * LIQ), margin=MARGIN, lev=LEV,
                  opened=now, deadline=now + int(float(z.get("hold", 5)) * 86400), last_check=now, status="open", mode=MODE)
         if MODE != "paper":
             raise SystemExit("Live trading is not enabled in this version. Set MODE=paper.")
@@ -204,11 +219,20 @@ def status_text(T=None):
             f"Today {eur(realized(int(mid)))} · closed trades {n[0]} (won {n[1]})\nOpen {len(op)}/{SLOTS}:\n" + ("\n".join(lines) or "• none"))
 
 
+def watchdog():
+    hb = int(kv("heartbeat") or 0)
+    if hb and time.time() - hb > 900 and kv("wd_alert") != str(hb):
+        kv("wd_alert", hb); tg(f"⚠️ Bot: no completed scan since {time.strftime('%H:%M', time.localtime(hb))}. Check the server (journalctl -u futures-bot -n 50).")
+
+
 def commands():
     off = int(kv("tg_offset") or 0)
     while TG_TOKEN and TG_CHAT:
         try:
             r = requests.get(f"https://api.telegram.org/bot{TG_TOKEN}/getUpdates", params={"offset": off, "timeout": 50}, timeout=60).json()
+            watchdog()
+            if not r.get("ok"):
+                log("telegram poll error", str(r)[:200]); time.sleep(30); continue
             for u in r.get("result", []):
                 off = u["update_id"] + 1; kv("tg_offset", off)
                 m = u.get("message") or {}
@@ -271,7 +295,8 @@ def main():
             T = kraken.tickers()
             manage_exits(T)
             scan = scanner3.run()
-            open_entries(scan, T)
+            open_entries(scan, kraken.tickers())                # fresh bid/ask: the scan itself takes ~15 s
+            kv("heartbeat", int(time.time()))
             daily_report()
             if fails >= 5: tg("✅ Scanning works again.")
             fails = 0
