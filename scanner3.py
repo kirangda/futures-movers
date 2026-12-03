@@ -39,6 +39,8 @@ def universe(src):
     if src == "futures":
         c = pd.DataFrame(jget(FUT, "/api/v1/contracts/active"))
         c = c[(c.quoteCurrency == "USDT") & c.symbol.str.endswith("USDTM")].copy()
+        if "assetClass" in c:            # KuCoin labels every contract: keep crypto only (no stocks, metals, oil)
+            c = c[c.assetClass.fillna("CRYPTO") == "CRYPTO"].copy()
         c["base"] = c.baseCurrency.replace({"XBT": "BTC"})
         c["chg"] = pd.to_numeric(c.priceChgPct, errors="coerce")
         c["vol"] = pd.to_numeric(c.turnoverOf24h, errors="coerce")
