@@ -1,157 +1,202 @@
 # Simulated-exchange tests for live.py (run: python3 bot/test_live.py). Never touches Kraken.
-import os, sys, time, json, itertools, uuid
+import os, sys, time, uuid
 os.environ.update(MODE="live", KRAKEN_KEY="k", KRAKEN_SECRET="c2VjcmV0", BOT_DB="/tmp/lt.db", MARGIN="100", LEVERAGE="2", START_BALANCE="600")
 if os.path.exists("/tmp/lt.db"): os.remove("/tmp/lt.db")
-sys.path.insert(0, "/home/claude/webapp"); sys.path.insert(0, "/home/claude/webapp/bot")
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.dirname(HERE)); sys.path.insert(0, HERE)
 import kraken
 INS = {"PF_WIFUSD": dict(symbol="PF_WIFUSD", tickSize=0.0001, contractValueTradePrecision=0, tradeable=True),
        "PF_XBTUSD": dict(symbol="PF_XBTUSD", tickSize=1, contractValueTradePrecision=4, tradeable=True),
        "PF_PEPEUSD": dict(symbol="PF_PEPEUSD", tickSize=0.00000001, contractValueTradePrecision=-3, tradeable=True),
-       "PF_SOLUSD": dict(symbol="PF_SOLUSD", tickSize=0.01, contractValueTradePrecision=2, tradeable=True)}
+       "PF_SOLUSD": dict(symbol="PF_SOLUSD", tickSize=0.01, contractValueTradePrecision=2, tradeable=True),
+       "PF_ETHUSD": dict(symbol="PF_ETHUSD", tickSize=0.1, contractValueTradePrecision=3, tradeable=True)}
 kraken.instruments = lambda: INS
 CLOCK = {"t": 1_800_000_000.0}
 iso = lambda ts: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(ts))
 class Fake:
-    def __init__(s): s.pos, s.orders, s.FL, s.px, s.lev, s.reject_stop, s.partial, s.free, s.calls = {}, {}, [], {}, {}, False, None, 10_000, []
+    def __init__(s):
+        s.pos, s.orders, s.FL, s.px, s.lev, s.calls = {}, {}, [], {}, {}, []
+        s.reject_stop = s.partial = s.mkt_fill = s.empty_pos_once = s.no_events = s.raise_after_stop = False
+        s.raise_for = None; s.free = 10_000
     def wallet_usd(s): return dict(balance=s.free, available=s.free, raw_keys=["flex"])
     def set_leverage(s, sym, lev): s.lev[sym] = lev; return {"result": "success"}
     def _fill(s, sym, side, size, price, oid, cid, ftype):
         s.FL.insert(0, dict(fill_id=str(uuid.uuid4()), order_id=oid, symbol=sym, side=side, size=size, price=price, fillTime=iso(CLOCK["t"]), fillType=ftype, cliOrdId=cid))
         p = s.pos.get(sym); d = 1 if side == "buy" else -1
         if p is None: s.pos[sym] = dict(symbol=sym, side="long" if d == 1 else "short", size=size, price=price); return
-        pd_ = 1 if p["side"] == "long" else -1
-        if pd_ == d: p["price"] = (p["price"] * p["size"] + price * size) / (p["size"] + size); p["size"] += size
+        if (1 if p["side"] == "long" else -1) == d: p["price"] = (p["price"] * p["size"] + price * size) / (p["size"] + size); p["size"] += size
         else:
             p["size"] = round(p["size"] - size, 10)
             if p["size"] <= 1e-12: del s.pos[sym]
     def send_order(s, **o):
-        s.calls.append(o); oid = str(uuid.uuid4()); sym = o["symbol"]; size = float(o["size"]); side = o["side"]
+        if s.raise_for and s.raise_for(o): raise TimeoutError("simulated network timeout")
+        s.calls.append(o); oid = str(uuid.uuid4()); sym = o["symbol"]; size = float(o["size"]); side = o["side"]; ro = o.get("reduceOnly") in (True, "true")
+        ok = lambda st, ev=(): {"result": "success", "sendStatus": {"status": st, "order_id": oid, "orderEvents": list(ev)}}
         if o["orderType"] in ("ioc", "mkt"):
             mk = s.px[sym]; price = mk["ask"] if side == "buy" else mk["bid"]
-            if o.get("reduceOnly") in (True, "true"):
+            if ro:
                 p = s.pos.get(sym)
-                if not p: return {"result": "success", "sendStatus": {"status": "wouldNotReducePosition", "order_id": oid, "orderEvents": []}}
+                if not p: return ok("wouldNotReducePosition")
                 size = min(size, p["size"])
-            if o["orderType"] == "ioc" and ((side == "buy" and price > float(o["limitPrice"])) or (side == "sell" and price < float(o["limitPrice"]))):
-                return {"result": "success", "sendStatus": {"status": "iocWouldNotExecute", "order_id": oid, "orderEvents": []}}
+            if o["orderType"] == "ioc" and ((side == "buy" and price > float(o["limitPrice"])) or (side == "sell" and price < float(o["limitPrice"]))): return ok("iocWouldNotExecute")
+            if o["orderType"] == "mkt" and s.mkt_fill is not False:
+                size = min(size, s.mkt_fill)
+                if size <= 0: return ok("cancelled")
             if s.partial and o["orderType"] == "ioc": size = s.partial
             s._fill(sym, side, size, price, oid, o.get("cliOrdId"), "taker")
-            return {"result": "success", "sendStatus": {"status": "filled", "order_id": oid, "orderEvents": [{"type": "EXECUTION", "price": price, "amount": size}]}}
-        if o["orderType"] == "stp" and s.reject_stop:
-            return {"result": "success", "sendStatus": {"status": "invalidPrice", "order_id": oid, "orderEvents": []}}
-        s.orders[oid] = dict(o, order_id=oid, size=size, reduceOnly=o.get("reduceOnly") in (True, "true"))
-        return {"result": "success", "sendStatus": {"status": "placed", "order_id": oid, "orderEvents": [{"type": "PLACE"}]}}
-    def cancel_order(s, oid):
-        st = "cancelled" if s.orders.pop(oid, None) else "notFound"; return {"result": "success", "cancelStatus": {"status": st}}
-    def open_positions(s): return [dict(p) for p in s.pos.values()]
+            if s.no_events and o["orderType"] == "ioc": return ok("filled")
+            return ok("filled", [{"type": "EXECUTION", "price": price, "amount": size}])
+        if o["orderType"] == "stp" and s.reject_stop: return ok("invalidPrice")
+        s.orders[oid] = dict(o, order_id=oid, size=size, reduceOnly=ro)
+        if o["orderType"] == "stp" and s.raise_after_stop: raise TimeoutError("timeout after the order reached Kraken")
+        return ok("placed", [{"type": "PLACE"}])
+    def cancel_order(s, oid): return {"result": "success", "cancelStatus": {"status": "cancelled" if s.orders.pop(oid, None) else "notFound"}}
+    def open_positions(s):
+        if s.empty_pos_once: s.empty_pos_once = False; return []
+        return [dict(p) for p in s.pos.values()]
     def open_orders(s): return [dict(o) for o in s.orders.values()]
-    def fills_(s): return list(s.FL)
+    def fills(s): return list(s.FL)
     def move(s, sym, last, liquidate=False):
-        """Market moves: resting reduce-only stop / limit orders fill like on the exchange."""
         s.px[sym] = dict(bid=last, ask=last, last=last)
         if liquidate and sym in s.pos:
             p = s.pos[sym]; s._fill(sym, "sell" if p["side"] == "long" else "buy", p["size"], last, "liq", None, "liquidation"); return
         for oid, o in list(s.orders.items()):
-            if o["symbol"] != sym or oid not in s.orders: continue
             p = s.pos.get(sym)
-            if not p: continue
+            if o["symbol"] != sym or oid not in s.orders or not p: continue
             hit = (o["orderType"] == "stp" and ((o["side"] == "sell" and last <= float(o["stopPrice"])) or (o["side"] == "buy" and last >= float(o["stopPrice"])))) or \
                   (o["orderType"] == "lmt" and ((o["side"] == "sell" and last >= float(o["limitPrice"])) or (o["side"] == "buy" and last <= float(o["limitPrice"]))))
             if hit:
                 del s.orders[oid]
-                price = float(o["limitPrice"]) if o["orderType"] == "lmt" else last
-                s._fill(sym, o["side"], min(o["size"], p["size"]), price, oid, o.get("cliOrdId"), "maker" if o["orderType"] == "lmt" else "taker")
-Fake.fills = Fake.fills_
-import bot
+                s._fill(sym, o["side"], min(o["size"], p["size"]), float(o["limitPrice"]) if o["orderType"] == "lmt" else last, oid, o.get("cliOrdId"), "maker" if o["orderType"] == "lmt" else "taker")
+import bot, live
 F = Fake(); bot.LIVE.p = F
 MSG = []; bot.tg = lambda m: MSG.append(m); bot.LIVE.tg = bot.tg
-bot.time.time = lambda: CLOCK["t"]
-import live; live.time.time = lambda: CLOCK["t"]
+bot.time.time = lambda: CLOCK["t"]; live.time.time = lambda: CLOCK["t"]
 ok = True
 def check(n, c):
     global ok; ok &= bool(c); print(("PASS " if c else "FAIL ") + n)
 def sig(base, sym, kind, side, e, tp, st, ac, hold=5):
     return {"results": [dict(base=base, sym=sym, spread=0.001, vol=5e6, setups=[dict(state="enter", kind=kind, name=kind, side=side, entry=e, tp=tp, stop=st, hold=hold, warn=[], at_close=ac)])]}
 def T(sym): return {sym: F.px[sym]}
-def step(dt=60):
-    CLOCK["t"] += dt
-    bot.LIVE.reconcile([t for t in bot.open_trades() if t.get("mode") == "live"], int(CLOCK["t"]), bot.close, bot.update_trade)
-def trade(coin): return dict(bot.con.execute("SELECT * FROM trades WHERE coin=? ORDER BY id DESC", (coin,)).fetchone())
+def step(dt=60, n=1):
+    for _ in range(n):
+        CLOCK["t"] += dt; bot.live_step()
+def trade(coin): r = bot.con.execute("SELECT * FROM trades WHERE coin=? ORDER BY id DESC", (coin,)).fetchone(); return dict(r) if r else None
+def stops(sym): return [o for o in F.orders.values() if o["symbol"] == sym and o["orderType"] == "stp"]
+def reset(): bot.CLOSEALL.clear(); bot.kv("paused", "0"); F.__init__(); bot.LIVE.p = F; bot.LIVE.gone.clear(); bot.LIVE.warned.clear(); bot.con.execute("DELETE FROM trades"); bot.con.execute("DELETE FROM seen"); bot.PENDING.clear(); bot.SOFT.clear()
+A = iter(range(1000, 9999))
 
-# 1. short entry: IOC capped at +0.5% worse, isolated 2x, size from 100 USD margin, stop + target placed and rounded
+print("--- normal operation")
 F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330)
-bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, 1), T("PF_WIFUSD"))
-t = trade("WIF"); e = F.calls[0]; st = [o for o in F.orders.values() if o["orderType"] == "stp"]; tp = [o for o in F.orders.values() if o["orderType"] == "lmt"]
-check("entry is IOC sell with limit 0.1320 (signal −0.5%)", e["orderType"] == "ioc" and e["side"] == "sell" and float(e["limitPrice"]) == 0.132)
+bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD"))
+t = trade("WIF"); e = [c for c in F.calls if c["orderType"] == "ioc"][0]; st = stops("PF_WIFUSD"); tp = [o for o in F.orders.values() if o["orderType"] == "lmt"]
+check("entry: IOC sell capped at 0.1320 (signal −0.5%), client id stored before sending", e["side"] == "sell" and float(e["limitPrice"]) == 0.132 and e["cliOrdId"] == t["cid"])
 check("isolated 2x leverage set", F.lev.get("PF_WIFUSD") == 2)
-check(f"size = 200 USD / 0.1330 = {t['size']:g} whole contracts", t["size"] == 1503 and t["status"] == "open")
-check("stop: reduce-only buy stp at 0.1423 (rounded up), trigger last", len(st) == 1 and st[0]["side"] == "buy" and float(st[0]["stopPrice"]) == 0.1423 and st[0]["reduceOnly"] and st[0]["triggerSignal"] == "last")
-check("target: reduce-only buy limit at 0.1273 (rounded towards entry)", len(tp) == 1 and float(tp[0]["limitPrice"]) == 0.1273 and tp[0]["reduceOnly"])
-# 2. target hit on Kraken -> recorded, stop cancelled
-F.move("PF_WIFUSD", 0.1270); step()
-t = trade("WIF"); check("target fill recorded as 'target', stop order cancelled", t["status"] == "target" and t["exit"] == 0.1273 and not F.orders and "PF_WIFUSD" not in F.pos)
+check(f"size 200 USD / 0.1330 = {t['size']:g}", t["size"] == 1503 and t["status"] == "open")
+check("stop: reduce-only buy stp 0.1423 (rounded up), trigger last", len(st) == 1 and float(st[0]["stopPrice"]) == 0.1423 and st[0]["reduceOnly"] and st[0]["triggerSignal"] == "last")
+check("target: reduce-only buy limit 0.1273", len(tp) == 1 and float(tp[0]["limitPrice"]) == 0.1273 and tp[0]["reduceOnly"])
+F.move("PF_WIFUSD", 0.1270); step(); t = trade("WIF")
+check("one reading without position does not close yet", t["status"] == "open")
+step(); t = trade("WIF")
+check("second reading: recorded as 'target', stop cancelled", t["status"] == "target" and t["exit"] == 0.1273 and not F.orders)
 exp = 1503 * 0.1330 * ((0.1330 - 0.1273) / 0.1330 - 0.0005 - 0.0002 - 0.0003 * (t["closed"] - t["opened"]) / 86400)
 check(f"P&L {t['pnl']:+.2f} USD matches the fills", abs(t["pnl"] - round(exp, 2)) < 0.011)
-# 3. long entry + stop hit
 F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
-bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, 2), T("PF_SOLUSD"))
-t = trade("SOL"); check(f"long size 200/150.05 = {t['size']:g} (2 decimals)", t["size"] == 1.33)
-F.move("PF_SOLUSD", 112.0); step(); t = trade("SOL")
-check("stop fill recorded as 'stopped', target cancelled", t["status"] == "stopped" and not F.orders)
-# 4. IOC not filled (price ran > 0.5%) -> no trade, told once, kept pending, entered later
-F.px["PF_XBTUSD"] = dict(bid=60500, ask=60510, last=60500)
-s4 = sig("BTC", "PF_XBTUSD", "trend", "LONG", 60000, 61200, 45000, 3)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+check("long size 200/150.05 = 1.33 (2 decimals)", trade("SOL")["size"] == 1.33)
+F.move("PF_SOLUSD", 112.0); step(n=2); check("stop → 'stopped', target cancelled", trade("SOL")["status"] == "stopped" and not F.orders)
+F.px["PF_XBTUSD"] = dict(bid=60500, ask=60510, last=60500); s4 = sig("BTC", "PF_XBTUSD", "trend", "LONG", 60000, 61200, 45000, next(A))
 n0 = len(MSG); bot.open_entries(s4, T("PF_XBTUSD")); bot.open_entries(s4, T("PF_XBTUSD"))
-check("price beyond cap: no position, no trade row, one message", "PF_XBTUSD" not in F.pos and bot.con.execute("SELECT COUNT(*) FROM trades WHERE coin='BTC'").fetchone()[0] == 0 and len(MSG) - n0 == 1)
+check("price beyond cap: nothing on Kraken, no row, told once", "PF_XBTUSD" not in F.pos and trade("BTC") is None and len(MSG) - n0 == 1)
 F.px["PF_XBTUSD"] = dict(bid=60100, ask=60110, last=60100); bot.open_entries(s4, T("PF_XBTUSD"))
-t = trade("BTC"); check(f"entered when back in range: size {t['size']:g} BTC (4 decimals)", t["status"] == "open" and t["size"] == 0.0033)
-# 5. time limit: cancels both orders and closes at market
+check("entered once back in range: 0.0033 BTC", trade("BTC")["status"] == "open" and trade("BTC")["size"] == 0.0033)
 CLOCK["t"] += 5 * 86400; F.px["PF_XBTUSD"] = dict(bid=60300, ask=60310, last=60300); step()
-t = trade("BTC"); check("time limit: market close, both orders cancelled", t["status"] == "time exit" and t["exit"] == 60300 and not F.orders and "PF_XBTUSD" not in F.pos)
-# 6. stop rejected -> position closed again at once
-F.reject_stop = True; F.px["PF_PEPEUSD"] = dict(bid=0.00001000, ask=0.00001001, last=0.00001)
-bot.open_entries(sig("PEPE", "PF_PEPEUSD", "trend", "LONG", 0.00001, 0.0000102, 0.0000075, 4), T("PF_PEPEUSD"))
-check("stop rejected -> position closed immediately, no trade kept", "PF_PEPEUSD" not in F.pos and bot.con.execute("SELECT COUNT(*) FROM trades WHERE coin='PEPE'").fetchone()[0] == 0 and any("could not be placed" in m for m in MSG))
-check("PEPE size in multiples of 1,000 (precision −3)", [c for c in F.calls if c["symbol"] == "PF_PEPEUSD"][0]["size"] % 1000 == 0)
-F.reject_stop = False
-# 7. someone cancels the stop on Kraken -> re-placed
-F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330)
-bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, 5), T("PF_WIFUSD"))
-sid = trade("WIF")["stop_id"]; F.orders.pop(sid); step()
-st = [o for o in F.orders.values() if o["orderType"] == "stp"]
-check("missing stop re-placed and stored", len(st) == 1 and trade("WIF")["stop_id"] == st[0]["order_id"])
-# 8. liquidation on Kraken
-F.move("PF_WIFUSD", 0.2, liquidate=True); step(); t = trade("WIF")
-check("liquidation recognised", t["status"] == "liquidated" and not F.orders)
-# 9. partial entry fill -> protective orders use the filled size
-F.partial = 500; F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330)
-bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, 6), T("PF_WIFUSD"))
-check("partial fill: size 500, stop and target for 500", trade("WIF")["size"] == 500 and all(o["size"] == 500 for o in F.orders.values()))
-F.partial = None
-# 10. crash while sending: 'opening' row + position on Kraken -> adopted with stop and target
-bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode) VALUES('x','SOL','PF_SOLUSD','trend','trend','LONG',150,150,153,112.5,75,100,2,?,?,?,'opening','live')", (int(CLOCK["t"]), int(CLOCK["t"]) + 86400 * 5, int(CLOCK["t"])))
-F.px["PF_SOLUSD"] = dict(bid=150, ask=150.05, last=150); F._fill("PF_SOLUSD", "buy", 1.33, 150.05, "o1", "fmX", "taker"); step()
-t = trade("SOL"); n_sol = [o for o in F.orders.values() if o["symbol"] == "PF_SOLUSD"]
-check("restart: entry adopted, stop and target placed", t["status"] == "open" and t["size"] == 1.33 and len(n_sol) == 2)
-# 11. crash while sending, but nothing filled -> void after 2 minutes, slot freed
-bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode) VALUES('y','BTC','PF_XBTUSD','trend','trend','LONG',1,1,2,0.5,0.5,100,2,?,?,?,'opening','live')", (int(CLOCK["t"]), int(CLOCK["t"]) + 999, int(CLOCK["t"])))
-step(); step(); step()
-check("unfilled 'opening' row becomes void", trade("BTC")["status"] == "void" and "BTC" not in [x["coin"] for x in bot.open_trades()])
-# 12. unknown position (manual trade) -> warned once, untouched
-F.pos["PF_ETHUSD"] = dict(symbol="PF_ETHUSD", side="long", size=1, price=2000); n0 = len(MSG); step(); step()
-check("unknown position: one warning, left alone", "PF_ETHUSD" in F.pos and sum("did not open" in m for m in MSG[n0:]) == 1)
-# 13. /closeall
-bot.LIVE.close_all([t for t in bot.open_trades() if t.get("mode") == "live"], int(CLOCK["t"]), bot.close)
-check("closeall: bot positions closed and orders cancelled, manual ETH position untouched",
-      "PF_WIFUSD" not in F.pos and "PF_SOLUSD" not in F.pos and "PF_ETHUSD" in F.pos and not F.orders and not bot.open_trades())
-# 14. not enough free margin on Kraken -> skip
-F.free = 50; F.px["PF_SOLUSD"] = dict(bid=150, ask=150.05, last=150)
-bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, 7), T("PF_SOLUSD"))
-check("free margin 50 < 100 -> skipped, nothing sent", not F.pos.get("PF_SOLUSD") and any("not enough free margin" in m for m in MSG[-2:]))
-F.free = 10_000
-# 15. daily loss guard
-bot.con.execute("UPDATE trades SET pnl=-400, closed=? WHERE status='stopped'", (int(CLOCK["t"]),)); bot.kv("paused", "0"); bot.loss_guard()
-check("daily loss guard pauses new entries", bot.kv("paused") == "1" and any("Daily loss limit" in m for m in MSG[-2:]))
-# 16. rounding helpers
-check("round_size/round_price", live.round_size(1503.9, 0) == 1503 and live.round_size(0.00337, 4) == 0.0033 and live.round_size(15999, -3) == 15000 and live.round_price(0.142291, 0.0001, True) == 0.1423 and live.round_price(0.127296, 0.0001, True) == 0.1273)
+check("time limit: target cancelled, market close sent, stop kept until flat", "PF_XBTUSD" not in F.pos and len(stops("PF_XBTUSD")) == 1)
+step(n=2); t = trade("BTC"); check("time exit recorded after Kraken shows flat; stop then cancelled", t["status"] == "time exit" and t["exit"] == 60300 and not F.orders)
+
+print("--- review findings")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+CLOCK["t"] += 5 * 86400; F.mkt_fill = 0.5; step()
+check("C1 partial close at time limit: 0.83 left, trade still open, stop still on Kraken", F.pos["PF_SOLUSD"]["size"] == 0.83 and trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
+F.mkt_fill = 0; step()
+check("C1 zero fill: trade open, stop kept, size 0.83 tracked", trade("SOL")["size"] == 0.83 and len(stops("PF_SOLUSD")) == 1)
+F.mkt_fill = False; step(n=3)
+check("C1 later full close → 'time exit'", trade("SOL")["status"] == "time exit" and "PF_SOLUSD" not in F.pos and not F.orders)
+reset(); F.reject_stop = True; F.mkt_fill = 0.5; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+t = trade("SOL"); check("C2 stop rejected + partial emergency close: row KEPT with the rest (0.83) and an alarm", t and t["status"] == "open" and t["size"] == 0.83 and any("emergency close filled only" in m for m in MSG))
+F.mkt_fill = False; step(); step(n=2)
+check("C2 next minute: closes the rest, then recorded closed", trade("SOL")["status"] == "closed" and "PF_SOLUSD" not in F.pos)
+reset(); F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD"))
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), {**T("PF_SOLUSD")})
+F.mkt_fill = 0; bot.CLOSEALL.set(); step()
+check("C3 close-all rejected by Kraken: trades stay open, stops stay, close-all retried", trade("WIF")["status"] == "open" and trade("SOL")["status"] == "open" and len(stops("PF_WIFUSD")) == 1 and bot.CLOSEALL.is_set())
+F.mkt_fill = False; step(); step(n=2)
+check("C3 next minute: everything closed and recorded", not F.pos and bot.open_trades() == [] and not bot.CLOSEALL.is_set() and trade("WIF")["status"] == "closed")
+reset(); F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD"))
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+F.empty_pos_once = True; step(); step()
+check("C4 one empty positions answer: nothing closed, stops untouched", trade("WIF")["status"] == "open" and trade("SOL")["status"] == "open" and len(stops("PF_WIFUSD")) == 1 and len(stops("PF_SOLUSD")) == 1)
+F.orders.pop(trade("WIF")["stop_id"]); F.raise_for = lambda o: o["symbol"] == "PF_SOLUSD"; F.orders.pop(trade("SOL")["tp_id"]); step()
+check("I1 error on SOL does not stop the WIF check: WIF stop re-placed", len(stops("PF_WIFUSD")) == 1 and trade("WIF")["stop_id"] == stops("PF_WIFUSD")[0]["order_id"])
+F.raise_for = None
+bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode,cid) VALUES('o1','ETH','PF_ETHUSD','trend','trend','LONG',1,1,2,0.5,0.5,100,2,?,?,?,'opening','live','fmzz')", (int(CLOCK["t"]),) * 3)
+try: txt = bot.trades_text(); st_ = bot.status_text({}); crash = False
+except Exception: crash = True
+check("I2 /trades and /status work while an entry is unconfirmed", not crash)
+bot.con.execute("DELETE FROM trades WHERE key='o1'")
+reset(); F.pos["PF_SOLUSD"] = dict(symbol="PF_SOLUSD", side="short", size=5, price=150); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+check("I3 your own position in the market → bot does not enter", trade("SOL") is None and F.pos["PF_SOLUSD"]["size"] == 5 and not [c for c in F.calls if c["orderType"] == "ioc"])
+reset(); F.no_events = True; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+check("I4 fill reported without events: row kept as 'opening'", trade("SOL")["status"] == "opening")
+F.no_events = False; step()
+check("I4 next minute: adopted from positions, stop + target placed", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1 and len(F.orders) == 2)
+reset(); F.raise_after_stop = True; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+F.raise_after_stop = False; step()
+check("I5 timeout after the stop reached Kraken: existing stop adopted, no duplicate", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1 and trade("SOL")["stop_id"] == stops("PF_SOLUSD")[0]["order_id"])
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0); F.raise_for = lambda o: o["orderType"] == "ioc"
+try: bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+except Exception: pass
+F.raise_for = None; cid = trade("SOL")["cid"]
+F._fill("PF_SOLUSD", "buy", 1.33, 150.05, "e1", cid, "taker"); CLOCK["t"] += 600; F._fill("PF_SOLUSD", "sell", 1.33, 112.0, "s1", "manual-stop", "taker"); step(n=3)
+t = trade("SOL"); check(f"I6 entry + stop while the bot was down: real loss recorded ({t['pnl']:+.2f} USD)", t["status"] == "closed" and t["pnl"] < -45)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0); F.raise_for = lambda o: o["orderType"] == "ioc"
+try: bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+except Exception: pass
+F.raise_for = None; step(n=4)
+check("timeout before Kraken got the order: 'opening' becomes void, slot freed", trade("SOL")["status"] == "void" and bot.open_trades() == [])
+reset(); F.px["PF_PEPEUSD"] = dict(bid=0.00001000, ask=0.00001001, last=0.00001); F.reject_stop = True
+bot.open_entries(sig("PEPE", "PF_PEPEUSD", "trend", "LONG", 0.00001, 0.0000102, 0.0000075, next(A)), T("PF_PEPEUSD"))
+check("stop rejected + full emergency close → no position, no row", "PF_PEPEUSD" not in F.pos and trade("PEPE") is None)
+check("PEPE size in multiples of 1,000", [c for c in F.calls if c["symbol"] == "PF_PEPEUSD"][0]["size"] % 1000 == 0)
+reset(); F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330)
+bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD"))
+F.move("PF_WIFUSD", 0.2, liquidate=True); step(n=2); check("liquidation recognised", trade("WIF")["status"] == "liquidated" and not F.orders)
+reset(); F.pos["PF_ETHUSD"] = dict(symbol="PF_ETHUSD", side="long", size=1, price=2000); n0 = len(MSG); step(n=2)
+check("unknown position: one note, never touched", "PF_ETHUSD" in F.pos and sum("did not open" in m for m in MSG[n0:]) == 1)
+reset(); F.free = 50; F.px["PF_SOLUSD"] = dict(bid=150, ask=150.05, last=150)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+check("free margin 50 < 100 → skipped, nothing sent", not F.pos and trade("SOL") is None)
+bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode,pnl,closed) VALUES('L','X','PF_X','trend','trend','LONG',1,1,2,0.5,0.5,100,2,?,?,?,'stopped','live',-400,?)", (int(CLOCK["t"]),) * 4)
+bot.loss_guard(); check("daily loss limit pauses new entries", bot.kv("paused") == "1")
+
+print("--- API formatting and signing")
+sent = []
+class R:
+    headers = {"content-type": "application/json"}
+    def json(self): return {"result": "success"}
+class S:
+    def request(self, method, url, headers=None, data=None, timeout=None): sent.append((method, url, data, headers)); return R()
+kraken._TL.s = S(); P = kraken.Private("key", "c2VjcmV0"); P.prefix = ""
+P.send_order(orderType="lmt", symbol="PF_PEPEUSD", side="buy", size=15000.0, limitPrice=1.001e-05, reduceOnly=True)
+P.set_leverage("PF_PEPEUSD", 2.0)
+check("I7 numbers in plain decimals", "limitPrice=0.00001001" in sent[0][2] and "size=15000&" in sent[0][2] and "reduceOnly=true" in sent[0][2] and "e-" not in sent[0][2])
+check("I8 leverage: PUT with query string 'maxLeverage=2'", sent[1][0] == "PUT" and sent[1][1].endswith("?symbol=PF_PEPEUSD&maxLeverage=2") and sent[1][2] is None)
+ns = [int(kraken._nonce()) for _ in range(1000)]; check("M5 nonces strictly increasing", all(b > a for a, b in zip(ns, ns[1:])))
+check("rounding helpers", live.round_size(1503.9, 0) == 1503 and live.round_size(0.00337, 4) == 0.0033 and live.round_size(15999, -3) == 15000 and live.round_price(0.142291, 0.0001, True) == 0.1423)
 print("ALL PASS" if ok else "SOME FAILED")

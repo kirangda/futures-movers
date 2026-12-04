@@ -2,7 +2,25 @@
 Public: tickers, instruments, 1-minute candles. Private (needs the API key): wallet, leverage, orders, positions, fills.
 Order endpoints are only used when MODE=live (they need a key with trading rights)."""
 import base64, hashlib, hmac, threading, time, urllib.parse
+from decimal import Decimal
 import requests
+
+_NONCE = {"n": 0}; _NLOCK = threading.Lock()
+
+
+def _nonce():
+    """Strictly increasing nonce, also across threads."""
+    with _NLOCK:
+        _NONCE["n"] = max(_NONCE["n"] + 1, int(time.time() * 1000)); return str(_NONCE["n"])
+
+
+def num(v):
+    """Plain decimal text for the API: 1.001e-05 -> '0.00001001', 15000.0 -> '15000', 2.0 -> '2'."""
+    if isinstance(v, bool): return "true" if v else "false"
+    if isinstance(v, (int, float, Decimal)):
+        s = format(Decimal(str(v)).normalize(), "f")
+        return s.rstrip("0").rstrip(".") if "." in s else s
+    return v
 
 BASE = "https://futures.kraken.com"
 _TL = threading.local()
@@ -35,7 +53,7 @@ _INS = {"t": 0, "d": {}}
 
 def instruments():
     """{symbol: instrument} (tickSize, contractValueTradePrecision, tradeable, suspended), cached for 1 hour."""
-    if time.time() - _INS["t"] > 3600 or not _INS["d"]:
+    if time.time() - _INS["t"] > 600 or not _INS["d"]:
         _INS["d"] = {i["symbol"]: i for i in _get("/derivatives/api/v3/instruments")["instruments"]}; _INS["t"] = time.time()
     return _INS["d"]
 
@@ -60,17 +78,18 @@ class Private:
         self.key, self.secret = key.strip(), secret.strip(); self.prefix = None   # learned on first call
 
     def _signed(self, method, path, params=None):
-        params = params or {}
+        params = {k: num(v) for k, v in (params or {}).items() if v is not None}
         post = urllib.parse.urlencode(params)
         last = None
         for prefix in ([self.prefix] if self.prefix is not None else ["", "/derivatives"]):
-            nonce = str(int(time.time() * 1000))
+            nonce = _nonce()
             msg = (post + nonce + prefix + path).encode()
             sig = hmac.new(base64.b64decode(self.secret), hashlib.sha256(msg).digest(), hashlib.sha512).digest()
             h = {"APIKey": self.key, "Nonce": nonce, "Authent": base64.b64encode(sig).decode()}
-            url = BASE + "/derivatives" + path + (("?" + post) if post and method == "GET" else "")
-            if method != "GET": h["Content-Type"] = "application/x-www-form-urlencoded"
-            r = _s().request(method, url, headers=h, data=post if method != "GET" else None, timeout=15)
+            inbody = method == "POST"                 # POST: form body (as ccxt); GET/PUT: query string
+            url = BASE + "/derivatives" + path + (("?" + post) if post and not inbody else "")
+            if inbody: h["Content-Type"] = "application/x-www-form-urlencoded"
+            r = _s().request(method, url, headers=h, data=post if inbody else None, timeout=15)
             j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"result": "error", "error": r.text[:200]}
             if j.get("result") == "success":
                 self.prefix = prefix; return j
@@ -91,10 +110,9 @@ class Private:
     # ---- trading (MODE=live only; needs General API = Full access) ----
     def set_leverage(self, symbol, lev):
         """Isolated margin with this max leverage for the contract (multi-collateral)."""
-        return self._signed("PUT", "/api/v3/leveragepreferences", {"symbol": symbol, "maxLeverage": lev})
+        return self._signed("PUT", "/api/v3/leveragepreferences", {"symbol": symbol, "maxLeverage": int(lev) if float(lev).is_integer() else lev})
 
     def send_order(self, **p):
-        p = {k: (("true" if v else "false") if isinstance(v, bool) else v) for k, v in p.items() if v is not None}
         return self._signed("POST", "/api/v3/sendorder", p)
 
     def cancel_order(self, order_id):
