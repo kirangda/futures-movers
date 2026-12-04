@@ -51,10 +51,10 @@ class Fake:
         return ok("placed", [{"type": "PLACE"}])
     def cancel_order(s, oid): return {"result": "success", "cancelStatus": {"status": "cancelled" if s.orders.pop(oid, None) else "notFound"}}
     def open_positions(s):
-        if s.empty_pos_once: s.empty_pos_once = False; return []
+        if s.empty_pos_once: s.empty_pos_once = (s.empty_pos_once - 1) if isinstance(s.empty_pos_once, int) and s.empty_pos_once is not True else False; return []
         return [dict(p) for p in s.pos.values()]
     def open_orders(s): return [dict(o) for o in s.orders.values()]
-    def fills(s): return list(s.FL)
+    def fills(s, last=None): return list(s.FL) if last is None else []
     def move(s, sym, last, liquidate=False):
         s.px[sym] = dict(bid=last, ask=last, last=last)
         if liquidate and sym in s.pos:
@@ -172,7 +172,7 @@ F.raise_for = None; step(n=4)
 check("timeout before Kraken got the order: 'opening' becomes void, slot freed", trade("SOL")["status"] == "void" and bot.open_trades() == [])
 reset(); F.px["PF_PEPEUSD"] = dict(bid=0.00001000, ask=0.00001001, last=0.00001); F.reject_stop = True
 bot.open_entries(sig("PEPE", "PF_PEPEUSD", "trend", "LONG", 0.00001, 0.0000102, 0.0000075, next(A)), T("PF_PEPEUSD"))
-check("stop rejected + full emergency close → no position, no row", "PF_PEPEUSD" not in F.pos and trade("PEPE") is None)
+check("stop rejected + full emergency close → no position, round trip recorded as closed", "PF_PEPEUSD" not in F.pos and trade("PEPE")["status"] == "closed")
 check("PEPE size in multiples of 1,000", [c for c in F.calls if c["symbol"] == "PF_PEPEUSD"][0]["size"] % 1000 == 0)
 reset(); F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330)
 bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD"))
@@ -184,6 +184,37 @@ bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, n
 check("free margin 50 < 100 → skipped, nothing sent", not F.pos and trade("SOL") is None)
 bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode,pnl,closed) VALUES('L','X','PF_X','trend','trend','LONG',1,1,2,0.5,0.5,100,2,?,?,?,'stopped','live',-400,?)", (int(CLOCK["t"]),) * 4)
 bot.loss_guard(); check("daily loss limit pauses new entries", bot.kv("paused") == "1")
+
+
+print("--- second review findings")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+F.empty_pos_once = 6; step(n=6)
+check("R1 six empty position answers in a row: trade still open, stop + target untouched", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1 and len(F.orders) == 2)
+step(n=2); check("R1 after the glitch: still tracked normally", trade("SOL")["status"] == "open" and F.pos["PF_SOLUSD"]["size"] == 1.33)
+CLOCK["t"] += 5 * 86400; F.px["PF_SOLUSD"] = dict(bid=149.0, ask=149.05, last=149.0); F.mkt_fill = 0.5; step(); F.mkt_fill = False
+F.px["PF_SOLUSD"] = dict(bid=148.0, ask=148.05, last=148.0); step(n=3); t = trade("SOL")
+exp = 0.5 * 149 + 0.83 * 148; exp = (exp - 1.33 * 150.05) - 1.33 * 150.05 * 0.0005 - exp * 0.0005 - 1.33 * 150.05 * 0.0003 * (t["closed"] - t["opened"]) / 86400
+check(f"R3 P&L over BOTH partial closes: {t['pnl']:+.2f} USD (expected ≈ {exp:+.2f})", t["status"] == "time exit" and abs(t["pnl"] - exp) < 0.15)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+tp = [o for o in F.orders.values() if o["orderType"] == "lmt"][0]; F.pos["PF_SOLUSD"]["size"] = 1.33
+F._fill("PF_SOLUSD", "sell", 1.0, 153.0, tp["order_id"], tp["cliOrdId"], "maker"); tp["size"] = 0.33; step()
+F.move("PF_SOLUSD", 112.0); step(n=3); t = trade("SOL")
+check(f"R3 1.0 at target + 0.33 stopped: P&L uses all 1.33 ({t['pnl']:+.2f} USD, winner part included)", t["status"] == "target, then stopped" and t["pnl"] > -14 and abs(t["pnl"] - ((1.0 * 153 + 0.33 * 112) - 1.33 * 150.05 - 0.4)) < 1.0)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+F.empty_pos_once = 1; bot.CLOSEALL.set(); step()
+check("R2 close-all with an empty positions answer: NOT reported done, retried", bot.CLOSEALL.is_set() and not any("Close-all done" in m for m in MSG[-3:]))
+step(n=3); check("R2 then really closed and confirmed", not bot.CLOSEALL.is_set() and trade("SOL")["status"] == "closed" and any("Close-all done" in m for m in MSG[-3:]))
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+orig_pos = F.open_positions; F.open_positions = lambda: (_ for _ in ()).throw(TimeoutError("x"))
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.open_positions = orig_pos
+check("R4 Kraken unreadable at entry: no row left, signal still valid (retried)", trade("SOL") is None and not [c for c in F.calls if c["orderType"] == "ioc"])
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, A.__next__() and 0 or 999999), T("PF_SOLUSD"))
+reset(); F.reject_stop = True; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+t = trade("SOL"); check("R5 stop rejected + closed at once: round trip RECORDED (counts for the loss brake)", t and t["status"] == "closed" and t["pnl"] is not None and t["pnl"] < 0)
 
 print("--- API formatting and signing")
 sent = []

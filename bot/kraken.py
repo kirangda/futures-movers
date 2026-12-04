@@ -52,7 +52,7 @@ _INS = {"t": 0, "d": {}}
 
 
 def instruments():
-    """{symbol: instrument} (tickSize, contractValueTradePrecision, tradeable, suspended), cached for 1 hour."""
+    """{symbol: instrument} (tickSize, contractValueTradePrecision, tradeable, suspended), cached for 10 minutes."""
     if time.time() - _INS["t"] > 600 or not _INS["d"]:
         _INS["d"] = {i["symbol"]: i for i in _get("/derivatives/api/v3/instruments")["instruments"]}; _INS["t"] = time.time()
     return _INS["d"]
@@ -124,5 +124,5 @@ class Private:
     def open_orders(self):
         return self._signed("GET", "/api/v3/openorders").get("openOrders", [])
 
-    def fills(self):
-        return self._signed("GET", "/api/v3/fills").get("fills", [])
+    def fills(self, last_fill_time=None):
+        return self._signed("GET", "/api/v3/fills", {"lastFillTime": last_fill_time} if last_fill_time else None).get("fills", [])

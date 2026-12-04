@@ -32,7 +32,7 @@ TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 KEY, SECRET = os.getenv("KRAKEN_KEY", "").strip(), os.getenv("KRAKEN_SECRET", "").strip()
 DB = os.getenv("BOT_DB", os.path.join(HERE, "bot.db"))
 EVERY = int(os.getenv("EVERY_SEC", "60"))
-DAILY_STOP = float(os.getenv("DAILY_LOSS_LIMIT", str(START * 0.5)))   # emergency: pause new entries after this loss in one day
+DAILY_STOP = float(os.getenv("DAILY_LOSS_LIMIT", str(2 * MARGIN if MODE == "live" else START * 0.5)))   # emergency brake per day
 CUR = "USD" if MODE == "live" else "€"
 
 COMBO = list(scanner3.COMBO)                   # priority order: fibS1d, trend, trendS, fibS4
@@ -50,7 +50,7 @@ CREATE TABLE IF NOT EXISTS trades(id INTEGER PRIMARY KEY, key TEXT UNIQUE, coin 
 CREATE TABLE IF NOT EXISTS seen(key TEXT PRIMARY KEY, t INTEGER, what TEXT);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 """)
-for col, typ in (("size", "REAL"), ("stop_id", "TEXT"), ("tp_id", "TEXT"), ("cid", "TEXT"), ("exit_reason", "TEXT")):   # live-trading fields
+for col, typ in (("size", "REAL"), ("stop_id", "TEXT"), ("tp_id", "TEXT"), ("cid", "TEXT"), ("exit_reason", "TEXT"), ("orig_size", "REAL")):   # live-trading fields
     try: con.execute(f"ALTER TABLE trades ADD COLUMN {col} {typ}")
     except sqlite3.OperationalError: pass
 LIVE = None
@@ -115,7 +115,8 @@ def open_trades():
 
 
 def realized(since=0):
-    with LOCK: return con.execute("SELECT COALESCE(SUM(pnl),0) FROM trades WHERE status NOT IN ('open','opening','void') AND closed>=?", (since,)).fetchone()[0]
+    """Closed P&L of the CURRENT mode only (paper € and live USD are never mixed)."""
+    with LOCK: return con.execute("SELECT COALESCE(SUM(pnl),0) FROM trades WHERE status NOT IN ('open','opening','void') AND closed>=? AND mode=?", (since, MODE)).fetchone()[0]
 
 
 def update_trade(t, **f):
@@ -146,7 +147,7 @@ def close(t, status, px, when, size=None):
         pnl = N * (d * (px - t["entry"]) / t["entry"] - FEE_TAKER - fee_out - FUND_DAY * days)
     with LOCK:
         con.execute("UPDATE trades SET status=?, exit=?, closed=?, pnl=? WHERE id=?", (status, px, int(when), round(pnl, 2), t["id"]))
-    icon = {"target": "✅", "stopped": "🛑", "time exit": "⏱", "liquidated": "💥", "closed": "✋"}.get(status, "•")
+    icon = {"target": "✅", "stopped": "🛑", "target, then stopped": "🛑", "time exit": "⏱", "liquidated": "💥", "closed": "✋"}.get(status, "•")
     tg(f"{icon} {t['coin']} {t['side'].lower()} closed: {status}\n{t['name']} · entry {fmt(t['entry'])} → exit {fmt(px)}\n"
        f"P&L {eur(pnl)}{' (estimate; Kraken shows the exact figure)' if t['mode'] == 'live' else ''} (on {t['margin']:.0f} {CUR} x{t['lev']:g}) · held {days:.1f} days\n"
        + (f"Account {equity():,.2f} € (paper)" if t["mode"] == "paper" else "Live trade"))
@@ -274,13 +275,18 @@ def _try_entry(r, z, T):
             PENDING.pop(key, None)
             with LOCK: con.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?)", (key, now, "opening"))
             tg(f"⏳ {r['base']}: entry sent, {info}."); return
+        if res == "closed":                                       # stop rejected -> closed again at once: record the round trip
+            PENDING.pop(key, None)
+            update_trade(t, status="open", entry=info["entry"], size=info["size"], orig_size=info["size"]); t.update(entry=info["entry"], size=info["size"])
+            with LOCK: con.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?)", (key, now, "closed at once"))
+            close(t, "closed", info["exit"], int(time.time()), info["size"]); return
         if res != "open":                                         # only returned when nothing is open on Kraken
             with LOCK: con.execute("DELETE FROM trades WHERE id=?", (t["id"],))
             if res == "soft": PENDING[key] = (z["kind"], r["base"]); soft(key, info, r, z)
             else: skip(key, info, r, z)
             return
         fill = info["entry"]; tp_pct = abs(tp / fill - 1); st_pct = abs(stop / fill - 1)
-        update_trade(t, status="open", entry=fill, size=info["size"], stop_id=info["stop_id"], tp_id=info["tp_id"], liq=fill * (1 - d * LIQ))
+        update_trade(t, status="open", entry=fill, size=info["size"], orig_size=info.get("orig_size", info["size"]), stop_id=info["stop_id"], tp_id=info["tp_id"], liq=fill * (1 - d * LIQ))
         t.update(entry=fill, size=info["size"])
     PENDING.pop(key, None)
     with LOCK:
@@ -305,7 +311,8 @@ def status_text(T=None):
     mid = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))      # today 00:00 (Berlin)
     with LOCK:
         n = con.execute("SELECT COUNT(*), COALESCE(SUM(pnl>0),0) FROM trades WHERE status NOT IN ('open','opening','void')").fetchone()
-    return (f"Mode: {MODE}{' · PAUSED' if kv('paused') == '1' else ''}\nAccount {equity():,.2f} € (start {START:,.0f} €, total {eur(realized())})\n"
+    acct = (f"Live: closed P&L {eur(realized())} (wallet: /balance)" if MODE == "live" else f"Account {equity():,.2f} € (start {START:,.0f} €, total {eur(realized())})")
+    return (f"Mode: {MODE}{' · PAUSED' if kv('paused') == '1' else ''}\n{acct}\n"
             f"Today {eur(realized(int(mid)))} · closed trades {n[0]} (won {n[1]})\nOpen {len(op)}/{SLOTS}:\n" + ("\n".join(lines) or "• none"))
 
 
@@ -381,15 +388,13 @@ def balance_text():
 def live_step():
     """Emergency close first (it must work even if something else fails), then the per-trade check against Kraken."""
     if CLOSEALL.is_set():
-        try:
-            if LIVE.close_all([t for t in open_trades() if t.get("mode") == "live"], update_trade):
-                CLOSEALL.clear(); tg("✅ Close-all sent and filled. Exits are confirmed from Kraken within 2 minutes. The bot stays paused; /resume to trade again.")
-            else: log("close-all: not everything filled yet, retrying next minute")
-        except Exception as e:
-            log("close-all error", type(e).__name__, safe(e)[:200])
+        try: LIVE.close_all([t for t in open_trades() if t.get("mode") == "live"], update_trade)
+        except Exception as e: log("close-all error", type(e).__name__, safe(e)[:200])
     try:
         LIVE.reconcile([t for t in open_trades() if t.get("mode") == "live"], int(time.time()), close, update_trade)
         kv("rec_fail", 0)
+        if CLOSEALL.is_set() and not [t for t in open_trades() if t.get("mode") == "live"]:   # done only when Kraken confirmed every exit
+            CLOSEALL.clear(); tg("✅ Close-all done: Kraken confirms every bot position is closed. The bot stays paused; /resume to trade again.")
     except Exception as e:
         n = int(kv("rec_fail") or 0) + 1; kv("rec_fail", n); log("reconcile failed", type(e).__name__, safe(e)[:200])
         if n == 5: tg(f"⚠️ Bot: could not read positions/orders from Kraken for 5 minutes ({type(e).__name__}). Stops on Kraken stay active; retrying.")
