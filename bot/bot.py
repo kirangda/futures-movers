@@ -413,7 +413,7 @@ def live_step():
             CLOSEALL.clear(); kv("closeall", "0"); tg("✅ Close-all done: Kraken confirms every bot position is closed. The bot stays paused; /resume to trade again.")
     except Exception as e:
         n = int(kv("rec_fail") or 0) + 1; kv("rec_fail", n); log("reconcile failed", type(e).__name__, safe(e)[:200])
-        if n == 5: tg(f"⚠️ Bot: could not read positions/orders from Kraken for 5 minutes ({type(e).__name__}). Stops on Kraken stay active; retrying.")
+        if n == 5: tg(f"⚠️ Bot: could not read positions/orders from Kraken for 5 minutes ({type(e).__name__}). Stops already on Kraken stay active, but a trade whose stop was not yet confirmed may be unprotected — please check Kraken. Retrying.")
 
 
 def loss_guard():

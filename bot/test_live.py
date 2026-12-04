@@ -91,6 +91,7 @@ def step(dt=60, n=1):
 def trade(coin): r = bot.con.execute("SELECT * FROM trades WHERE coin=? ORDER BY id DESC", (coin,)).fetchone(); return dict(r) if r else None
 def stops(sym): return [o for o in F.orders.values() if o["symbol"] == sym and o["orderType"] == "stp"]
 def reset():
+    bot.LIVE.manual.clear()
     for a_ in ("order_status", "open_orders", "open_positions", "fills", "cancel_order", "send_order"): F.__dict__.pop(a_, None)
     bot.CLOSEALL.clear(); bot.kv("paused", "0"); F.__init__(); bot.LIVE.p = F; bot.LIVE.gone.clear(); bot.LIVE.warned.clear(); bot.con.execute("DELETE FROM trades"); bot.con.execute("DELETE FROM seen"); bot.PENDING.clear(); bot.SOFT.clear()
 A = iter(range(1000, 9999))
@@ -162,7 +163,7 @@ bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, n
 check("I3 your own position in the market → bot does not enter", trade("SOL") is None and F.pos["PF_SOLUSD"]["size"] == 5 and not [c for c in F.calls if c["orderType"] == "ioc"])
 reset(); F.no_events = True; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
-check("I4 fill reported without events: row kept as 'opening'", trade("SOL")["status"] == "opening")
+check("I4 fill reported without events: confirmed within seconds from Kraken, stop placed at once", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
 F.no_events = False; step()
 check("I4 next minute: adopted from positions, stop + target placed", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1 and len(F.orders) == 2)
 reset(); F.raise_after_stop = True; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
@@ -280,13 +281,17 @@ check("M5 daily brake fires, and fires again after /resume + another full limit 
 print("--- review B (line-by-line + API)")
 reset(); F.no_events = "placed"; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.no_events = False
-check("B1 IOC answered 'placed' without events: NOT deleted, kept as unconfirmed", trade("SOL")["status"] == "opening")
+check("B1 IOC answered 'placed' without events: confirmed at once, not deleted", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
 step(); check("B1 next minute: adopted with stop + target", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
 reset(); F.no_events = "filled"; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+real_pos = F.open_positions; calls = {"n": 0}
+def late():                                         # flat before sending, then invisible after the fill
+    calls["n"] += 1; return real_pos() if calls["n"] <= 2 else []
+F.open_positions = late; real_fills = F.fills; F.fills = lambda last=None: []
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.no_events = False
-real_pos = F.open_positions; F.open_positions = lambda: []; F_fl = list(F.FL); F.FL.clear(); n0 = len(MSG)
+F.open_positions = lambda: []; F_fl = list(F.FL); F.FL.clear(); F.__dict__.pop("fills", None); n0 = len(MSG)
 step(n=8)
-check("B2 'filled' entry + positions/fills invisible for 8 min: never voided, user alerted", trade("SOL")["status"] == "opening" and any("reported the entry as filled" in m for m in MSG[n0:]))
+check("B2 'filled' entry + positions/fills invisible for 8 min: never voided, user alerted", trade("SOL")["status"] == "opening" and any("without fill details" in m for m in MSG[n0:]))
 F.open_positions = real_pos; F.FL[:] = F_fl; step()
 check("B2 once visible: adopted and protected", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
@@ -315,6 +320,56 @@ F.fill_calls = 0; step(n=5); check(f"B3 afterwards only 1 page per check ({F.fil
 reset(); F.pos["PF_ETHUSD"] = dict(symbol="PF_ETHUSD", side="long", size=1, price=2000)
 F.orders["x"] = dict(order_id="x", symbol="PF_ETHUSD", orderType="stp", side="sell", size=1, stopPrice=1900, reduceOnly=True, cliOrdId="fm-77-s-1")
 step(); check("B minor: an old bot stop on YOUR position is cancelled (it could close your trade)", "x" not in F.orders and "PF_ETHUSD" in F.pos)
+
+
+print("--- review A (fault injection)")
+reset(); F.pos["PF_SOLUSD"] = dict(symbol="PF_SOLUSD", side="long", size=2.0, price=140.0); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+rp = F.open_positions; cnt = {"n": 0}
+def glitch():
+    cnt["n"] += 1; return [] if cnt["n"] == 1 else rp()
+F.open_positions = glitch
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.__dict__.pop("open_positions", None)
+check("A2 one empty positions answer: 2nd reading sees your manual SOL → no entry", trade("SOL") is None and F.pos["PF_SOLUSD"]["size"] == 2.0)
+reset(); F.pos["PF_SOLUSD"] = dict(symbol="PF_SOLUSD", side="long", size=2.0, price=140.0); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+cnt["n"] = 0
+def glitch2():
+    cnt["n"] += 1; return [] if cnt["n"] <= 2 else rp()
+F.open_positions = glitch2
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.__dict__.pop("open_positions", None)
+mine = trade("SOL")["size"]; n0 = len(MSG); step()
+check("A2 even if mixed: bot manages only its own size, stop = own size, you are warned",
+      abs(trade("SOL")["size"] - mine) < 1e-9 and [o["size"] for o in stops("PF_SOLUSD")] == [mine] and any("more than the bot" in m for m in MSG[n0:]))
+CLOCK["t"] += 5 * 86400; step(n=3)
+check("A2 time exit closes only the bot's part; your 2.0 SOL stays", abs(F.pos["PF_SOLUSD"]["size"] - 2.0) < 1e-9 and trade("SOL")["status"] == "time exit")
+reset(); F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330)
+bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD"))
+cnt["n"] = 0
+def glitch3():
+    cnt["n"] += 1; return [] if cnt["n"] == 1 else rp()
+F.open_positions = glitch3; step(); F.__dict__.pop("open_positions", None)
+CLOCK["t"] += 50; F.move("PF_WIFUSD", 0.1270); step(dt=10)
+a_ = trade("WIF"); F.px["PF_WIFUSD"] = dict(bid=0.1400, ask=0.1401, last=0.1400)
+bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1400, 0.1344, 0.1500, next(A)), T("PF_WIFUSD"))
+cnt["n"] = 0
+def glitch4():
+    cnt["n"] += 1; return [] if cnt["n"] <= 2 else rp()
+F.open_positions = glitch4; step(n=2); F.__dict__.pop("open_positions", None)
+check("A1 previous trade's exit fills never close the next trade on the same coin",
+      a_["status"] == "target" and trade("WIF")["status"] == "open" and len(stops("PF_WIFUSD")) == 1)
+reset(); F.no_events = "placed"; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+real_send = F.send_order
+def nofill(**o):
+    if o["orderType"] == "ioc": return {"sendStatus": {"status": "placed", "order_id": "zz"}}
+    return real_send(**o)
+F.send_order = nofill
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.__dict__.pop("send_order", None); F.no_events = False
+step(n=10); s10 = trade("SOL")["status"]; step(n=8)
+check("A3 'placed' entry that never filled: kept 15 min, then freed with a notice", s10 == "opening" and trade("SOL")["status"] == "void" and any("Slot freed" in m for m in MSG))
+check("A4 size steps subtracted exactly", live.round_size(str(live._dec(0.091) - live._dec(0.066)), 3) == 0.025 and live.round_size(str(live._dec(0.0033) - live._dec(0.0011)), 4) == 0.0022)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+so = stops("PF_SOLUSD")[0]; so["size"] = so["size"] / 2; step()
+check("A4 a stop smaller than the position is replaced by a full-size one", [o["size"] for o in stops("PF_SOLUSD")] == [trade("SOL")["size"]])
 
 print("--- API formatting and signing")
 sent = []
