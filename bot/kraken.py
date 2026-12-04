@@ -1,6 +1,6 @@
 """Minimal Kraken Futures (Kraken Pro derivatives) REST client.
-Public: tickers, 1-minute candles. Private (needs the API key): accounts (wallet balance).
-Order placement is NOT part of paper mode and is added only for the live phase."""
+Public: tickers, instruments, 1-minute candles. Private (needs the API key): wallet, leverage, orders, positions, fills.
+Order endpoints are only used when MODE=live (they need a key with trading rights)."""
 import base64, hashlib, hmac, threading, time, urllib.parse
 import requests
 
@@ -28,6 +28,16 @@ def _get(path, **p):
 def tickers():
     """{symbol: ticker dict} for every perpetual (bid, ask, last, markPrice, ...)."""
     return {t["symbol"]: t for t in _get("/derivatives/api/v3/tickers")["tickers"]}
+
+
+_INS = {"t": 0, "d": {}}
+
+
+def instruments():
+    """{symbol: instrument} (tickSize, contractValueTradePrecision, tradeable, suspended), cached for 1 hour."""
+    if time.time() - _INS["t"] > 3600 or not _INS["d"]:
+        _INS["d"] = {i["symbol"]: i for i in _get("/derivatives/api/v3/instruments")["instruments"]}; _INS["t"] = time.time()
+    return _INS["d"]
 
 
 def candles_1m(sym, since):
@@ -59,7 +69,8 @@ class Private:
             sig = hmac.new(base64.b64decode(self.secret), hashlib.sha256(msg).digest(), hashlib.sha512).digest()
             h = {"APIKey": self.key, "Nonce": nonce, "Authent": base64.b64encode(sig).decode()}
             url = BASE + "/derivatives" + path + (("?" + post) if post and method == "GET" else "")
-            r = _s().request(method, url, headers=h, data=post if method == "POST" else None, timeout=15)
+            if method != "GET": h["Content-Type"] = "application/x-www-form-urlencoded"
+            r = _s().request(method, url, headers=h, data=post if method != "GET" else None, timeout=15)
             j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"result": "error", "error": r.text[:200]}
             if j.get("result") == "success":
                 self.prefix = prefix; return j
@@ -76,3 +87,24 @@ class Private:
         f = a.get("flex") or {}
         return dict(balance=float(f.get("balanceValue") or f.get("portfolioValue") or 0),
                     available=float(f.get("availableMargin") or 0), raw_keys=sorted(a.keys()))
+
+    # ---- trading (MODE=live only; needs General API = Full access) ----
+    def set_leverage(self, symbol, lev):
+        """Isolated margin with this max leverage for the contract (multi-collateral)."""
+        return self._signed("PUT", "/api/v3/leveragepreferences", {"symbol": symbol, "maxLeverage": lev})
+
+    def send_order(self, **p):
+        p = {k: (("true" if v else "false") if isinstance(v, bool) else v) for k, v in p.items() if v is not None}
+        return self._signed("POST", "/api/v3/sendorder", p)
+
+    def cancel_order(self, order_id):
+        return self._signed("POST", "/api/v3/cancelorder", {"order_id": order_id})
+
+    def open_positions(self):
+        return self._signed("GET", "/api/v3/openpositions").get("openPositions", [])
+
+    def open_orders(self):
+        return self._signed("GET", "/api/v3/openorders").get("openOrders", [])
+
+    def fills(self):
+        return self._signed("GET", "/api/v3/fills").get("fills", [])
