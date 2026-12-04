@@ -48,9 +48,19 @@ def load():
     # "4h Fib · 1h candle" was removed from the app: drop its trades that are still open (closed ones stay as history)
     removed = lambda x: x.get("status") == "open" and (x.get("kind") == "fib1h" or "1h candle" in x.get("setup", ""))
     gone = [x for x in data if removed(x)]
+    # one candle that hits two Fib levels used to be logged as two trades: keep only the first per coin/strategy/side/entry
+    seen, dups, keep = set(), [], []
+    for x in data:
+        if removed(x): continue
+        k = sig_id(x["coin"], x.get("kind", "fib"), x.get("side", "LONG"), x["entry"]) + f"|{x.get('opened')}"
+        if k in seen: dups.append(x); continue
+        seen.add(k); keep.append(x)
     with LOCK:
-        SIGNALS[:] = [x for x in data if not removed(x)]
-        if gone: STATE["dirty"] = True
+        SIGNALS[:] = keep
+        if gone or dups: STATE["dirty"] = True
+    if dups:
+        print(f"tracker: removed {len(dups)} duplicate signals:", [(x.get("coin"), x.get("setup")) for x in dups], flush=True)
+        if not gone: save(force=True)
     if gone:
         print(f"tracker: removed {len(gone)} open '4h Fib · 1h candle' trades:", [x.get("coin") for x in gone], flush=True)
         save(force=True)
@@ -94,17 +104,23 @@ def save(force=False):
         STATE["err"] = f"GitHub save {type(e).__name__}"
 
 
+def sig_id(coin, kind, side, entry, opened=None):
+    """One trade per coin, strategy, side and entry price (a candle hitting two Fib levels is still one trade)."""
+    return f"{coin}|{kind}|{side}|{float(entry):.8g}"
+
+
 def record(results, now=None):
     """Add every new 'enter' setup from a scan as a paper trade."""
     now = now or time.time(); added = 0
     with LOCK:
-        keys = {s["key"] for s in SIGNALS}
+        keys = {s["key"] for s in SIGNALS} | {sig_id(s["coin"], s.get("kind", "fib"), s.get("side", "LONG"), s["entry"]) for s in SIGNALS}
         for r in results:
             for z in r.get("setups") or []:
                 if z.get("state") != "enter" or not z.get("entry"): continue
-                key = f"{r['base']}|{z['name']}|{z['entry']:.8g}"
-                if key in keys: continue
                 side = z.get("side", r.get("dir", "LONG")); d = 1 if side == "LONG" else -1
+                key = f"{r['base']}|{z['name']}|{z['entry']:.8g}"
+                sid = sig_id(r["base"], z.get("kind", "fib"), side, z["entry"])
+                if key in keys or sid in keys: continue
                 e = float(z["entry"])
                 SIGNALS.append(dict(key=key, id=f"{int(now)}-{len(SIGNALS)}", coin=r["base"], sym=r["sym"], setup=z["name"],
                                     kind=z.get("kind", "fib"), side=side, entry=e, tp=float(z["tp"]),
@@ -112,7 +128,7 @@ def record(results, now=None):
                                     opened=int(now), status="open", closed=None, exit=None, pnl_pct=0.0, pnl=0.0,
                                     best=0.0, worst=0.0, last=e, spread=float(r.get("spread") or 0.0),
                                     stop=float(z["stop"]) if z.get("stop") else None))
-                keys.add(key); added += 1
+                keys.add(key); keys.add(sid); added += 1
         if added: STATE["dirty"] = True
     return added
 

@@ -101,7 +101,7 @@ def push_new_entries(d):
     for r in d.get("results", []):
         for z in r.get("setups") or []:
             if z.get("state") != "enter" or not z.get("entry"): continue
-            key = f"{r['base']}|{z['name']}|{z['entry']:.8g}"
+            key = f"{r['base']}|{z.get('kind', z['name'])}|{z.get('side', r['dir'])}|{z['entry']:.8g}"   # one alert per candle, even if it hits 2 Fib levels
             if key in SEEN: continue
             SEEN.add(key); changed = True
             side = z.get("side", r["dir"])
