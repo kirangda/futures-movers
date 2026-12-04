@@ -127,7 +127,8 @@ def record(results, now=None):
                                     liq=e * (1 - d * LIQ), hold=float(z.get("hold", 5)), warn=list(z.get("warn") or []),
                                     opened=int(now), status="open", closed=None, exit=None, pnl_pct=0.0, pnl=0.0,
                                     best=0.0, worst=0.0, last=e, spread=float(r.get("spread") or 0.0),
-                                    stop=float(z["stop"]) if z.get("stop") else None))
+                                    stop=float(z["stop"]) if z.get("stop") else None,
+                                    ema20d=z.get("ema20d")))
                 keys.add(key); keys.add(sid); added += 1
         if added: STATE["dirty"] = True
     return added

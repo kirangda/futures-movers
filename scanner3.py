@@ -452,6 +452,12 @@ def fib_short_v2(V, price, tf, h1_open_at=None):
         r = min(hit); row = _row(key, r=r, lvl=lv[r], **base)
         if tf == "4h":
             row["at_close"] = float(t[-1]) + sec
+            # being tested (not a rule yet): last CLOSED daily close above its EMA20? In the 3-year test the 4h Fib short
+            # did better above it (+25 € vs +9 € per trade 2023-25, +24 € vs +10 € 2025-26). Logged so live results can confirm.
+            dk = dd[dd.t + 86400 <= row["at_close"]]
+            if len(dk) >= 20:
+                e20 = float(dk.c.ewm(span=20).mean().iloc[-1]); dcl = float(dk.c.iloc[-1])
+                row["ema20d"] = bool(dcl > e20); row["ema20d_val"] = e20
             _entry_state(row, float(c[-1]), price, float(t[-1]) + sec, WINDOW["4h"])
         else:                                             # daily: enter at 07:00 Berlin the morning after the daily close
             closed = float(t[-1]) + sec
