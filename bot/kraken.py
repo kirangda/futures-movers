@@ -124,5 +124,10 @@ class Private:
     def open_orders(self):
         return self._signed("GET", "/api/v3/openorders").get("openOrders", [])
 
+    def order_status(self, order_id):
+        """Kraken's status for one order or trigger (e.g. TRIGGER_PLACED, ENTERED_BOOK, CANCELLED, FULLY_EXECUTED)."""
+        o = self._signed("POST", "/api/v3/orders/status", {"orderIds": order_id}).get("orders") or []
+        return o[0].get("status") if o else None
+
     def fills(self, last_fill_time=None):
         return self._signed("GET", "/api/v3/fills", {"lastFillTime": last_fill_time} if last_fill_time else None).get("fills", [])

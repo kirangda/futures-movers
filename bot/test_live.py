@@ -54,6 +54,7 @@ class Fake:
         if s.empty_pos_once: s.empty_pos_once = (s.empty_pos_once - 1) if isinstance(s.empty_pos_once, int) and s.empty_pos_once is not True else False; return []
         return [dict(p) for p in s.pos.values()]
     def open_orders(s): return [dict(o) for o in s.orders.values()]
+    def order_status(s, oid): return "TRIGGER_PLACED" if oid in s.orders else "CANCELLED"
     def fills(s, last=None): return list(s.FL) if last is None else []
     def move(s, sym, last, liquidate=False):
         s.px[sym] = dict(bid=last, ask=last, last=last)
@@ -215,6 +216,17 @@ bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, A
 reset(); F.reject_stop = True; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
 t = trade("SOL"); check("R5 stop rejected + closed at once: round trip RECORDED (counts for the loss brake)", t and t["status"] == "closed" and t["pnl"] is not None and t["pnl"] < 0)
+
+
+print("--- my 3rd review: stops not listed by openorders")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+real_oo = F.open_orders; F.open_orders = lambda: [o for o in real_oo() if o["orderType"] != "stp"]     # list hides triggers
+step(n=10)
+check("hidden but active stop confirmed via order status: no duplicate stops in 10 minutes", len(stops("PF_SOLUSD")) == 1)
+F.order_status = lambda oid: (_ for _ in ()).throw(TimeoutError("status lookup down")); step(n=10)
+check("status lookup unavailable: at most one extra stop per 5 minutes (no spam)", len(stops("PF_SOLUSD")) <= 3)
+F.open_orders = real_oo
 
 print("--- API formatting and signing")
 sent = []

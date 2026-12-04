@@ -57,7 +57,7 @@ def full(n, size): return n >= size * (1 - 1e-6) - TOL
 class Live:
     def __init__(self, priv, log, tg, max_slip=0.005):
         self.p, self.log, self.tg, self.max_slip = priv, log, tg, max_slip
-        self.warned, self.gone, self.alerted = set(), {}, {}
+        self.warned, self.gone, self.alerted, self.placed = set(), {}, {}, {}
 
     # ------------------------------------------------------------------ helpers
     def ins(self, sym):
@@ -206,12 +206,18 @@ class Live:
             size = float(pos["size"])
             if abs(size - (t.get("size") or 0)) > TOL: update_cb(t, size=size); t["size"] = size
             # stop: keep / adopt / place; never leave the position unprotected
-            if not t.get("stop_id") or t["stop_id"] not in ctx["OID"]:
+            state = self._stop_state(t) if (not t.get("stop_id") or t["stop_id"] not in ctx["OID"]) else "listed"
+            if state == "alive":
+                pass                                    # Kraken confirms the stop is active even if the list does not show it
+            elif state != "listed":
                 own = self._mine(ctx["O"], t, "s")
                 if own:
                     update_cb(t, stop_id=own[0]["order_id"]); t["stop_id"] = own[0]["order_id"]
                     for o in own[1:]: self._cancel(o["order_id"])
+                elif state == "unknown" and now - self.placed.get(t["id"], 0) < 300:   # can't verify: max one new stop per 5 min
+                    self._alert(t, f"⚠️ {t['coin']}: the stop is not visible on Kraken; a new one was placed less than 5 minutes ago. Waiting before placing another. Please check Kraken.", every=900)
                 else:
+                    self.placed[t["id"]] = now
                     sid = self._protect(t, "s", size)
                     if sid:
                         update_cb(t, stop_id=sid); t["stop_id"] = sid
@@ -267,6 +273,13 @@ class Live:
             if oid: self._cancel(oid)
         self.gone.pop(t["id"], None)
         close_cb(t, st, px, when, n)                                    # P&L on everything that was closed
+
+    def _stop_state(self, t):
+        """'alive' / 'gone' / 'unknown' for the trade's last stop, asked directly from Kraken."""
+        if not t.get("stop_id"): return "gone"
+        try: s = self.p.order_status(t["stop_id"])
+        except Exception: return "unknown"
+        return "alive" if s in ("TRIGGER_PLACED", "ENTERED_BOOK") else "gone"
 
     def _cancel(self, oid):
         try: self.p.cancel_order(oid)
