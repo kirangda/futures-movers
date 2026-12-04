@@ -94,7 +94,7 @@ h2{font:800 22px/1.15 Archivo;margin:0 0 10px}
 <div class="days" id="trkdays"></div>
 <h3 style="font:700 17px Archivo;margin:0 0 8px">Every Enter now signal</h3>
 <div class="chips" id="trkf"><button data-f="all" class="on">All</button><button data-f="combo">Combo ✓</button><button data-f="open">Open</button><button data-f="closed">Closed</button><button data-f="g7">1d Fib short</button><button data-f="g8">4h Fib short v2</button><button data-f="g1">Trend + dip</button><button data-f="g6">Trend short</button><button data-f="g2">Bollinger</button><button data-f="g3">RSI</button><button data-f="g4">Fib · 4h</button><button data-f="g9">Blow-off (watch)</button><button data-f="warn">With ⚠</button><button data-f="clean">No ⚠</button></div>
-<div id="trklist"></div><button class="btn" id="trkmore" style="margin-top:10px;display:none">Show more</button>
+<div id="trkcount" class="meta" style="margin:8px 0 0"></div><div id="trklist" style="max-height:620px;overflow-y:auto;overscroll-behavior:contain"></div><div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn" id="trkmore" style="display:none">Show 10 more</button><button class="btn" id="trkless" style="display:none">Show only the latest 10</button></div>
 </section>
 <section class="card sec" id="journal"><h2>Trade journal</h2>
 <p class="meta" style="margin:0 0 6px">Saved in this browser on this device. Export a CSV to back it up or move it to another device.</p>
@@ -375,7 +375,7 @@ let livePx=null;
 jrender();jprices();
 
 /* ---------- signal tracker ---------- */
-const TK={data:null,f:'all',n:20,d:'combo'};
+const TK={data:null,f:'all',n:10,d:'combo'};
 const grp=s=>s.kind==='blowS'?'Blow-off top short (watch)':s.kind==='fibS1d'?'1d Fib short':s.kind==='fibS4'?'4h Fib short v2':s.kind==='trend'?'Trend + dip':s.kind==='trendS'?'Trend + rally (short)':s.kind==='boll'?'Bollinger reclaim':s.kind==='rsi'?'RSI oversold':(s.kind==='fib1h'||/1h candle/.test(s.setup))?'4h Fib · 1h candle (removed)':'4h Fib · 4h candle';
 const EXPECT={'1d Fib short':'#1 · Kraken test 53.4% won, +58.6 € per trade (KuCoin +56.9 €)','Trend + dip':'#2 · Kraken test 92.7% won, +14.0 € per trade (2% target)','Trend + rally (short)':'#3 · Kraken test 91.5% won, +6.7 € per trade (2% target)','4h Fib short v2':'#4 · Kraken test 69.2% won, +13.1 € per trade (KuCoin +12.0 €)','Bollinger reclaim':'#5 · Kraken test −5.2 € per trade','RSI oversold':'#6 · Kraken test −5.7 € per trade','4h Fib · 4h candle':'#7 · 21:11 rules · Kraken test −1.1 € per trade, 26 liquidations','4h Fib · 1h candle (removed)':'Removed from the app. Old signals only.','Blow-off top short (watch)':'#8 · WATCH ONLY · Kraken test 87.5% won, +49.5 € per trade, but only 32 trades in 3 years'};
 const dayKey=ts=>new Date(ts*1000).toLocaleDateString('sv-SE');
@@ -418,9 +418,12 @@ function renderTracker(){
   <div class="c2"><span class="st" style="background:${bg};color:${fg}">${lab}${s.status==='open'?' · '+dur(s):' after '+dur(s)}</span><small>Entry ${fx(s.entry)} → ${s.status==='open'?'now '+fx(s.last):'exit '+fx(s.exit)} · target ${fx(s.tp)}</small>${s.status==='open'?`<div class="prog"><i style="width:${prog}%;background:var(--wait)"></i></div>`:''}</div>
   <div class="pl" style="color:${s.pnl>=0?'var(--up)':'var(--dn)'}">${s.pnl>=0?'+':''}${s.pnl.toFixed(1)} €<small>${s.pnl_pct>=0?'+':''}${s.pnl_pct.toFixed(2)}% · worst ${(-s.worst).toFixed(1)}%</small></div></div>`}).join(''):'<p class="meta" style="margin:10px 0 0">Nothing here for this filter yet.</p>';
  document.getElementById('trkmore').style.display=L.length>TK.n?'inline-flex':'none';
+ document.getElementById('trkless').style.display=TK.n>10&&L.length>10?'inline-flex':'none';
+ document.getElementById('trkcount').textContent=L.length?`Showing ${Math.min(TK.n,L.length)} of ${L.length}, newest first`:'';
 }
-document.getElementById('trkf').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;document.querySelectorAll('#trkf button').forEach(x=>x.classList.toggle('on',x===b));TK.f=b.dataset.f;TK.n=20;renderTracker()});
-document.getElementById('trkmore').addEventListener('click',()=>{TK.n+=20;renderTracker()});
+document.getElementById('trkf').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;document.querySelectorAll('#trkf button').forEach(x=>x.classList.toggle('on',x===b));TK.f=b.dataset.f;TK.n=10;renderTracker();document.getElementById('trklist').scrollTop=0});
+document.getElementById('trkmore').addEventListener('click',()=>{TK.n+=10;renderTracker()});
+document.getElementById('trkless').addEventListener('click',()=>{TK.n=10;renderTracker();document.getElementById('trklist').scrollTop=0;document.getElementById('trkf').scrollIntoView({behavior:'smooth',block:'start'})});
 document.getElementById('trkd').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;document.querySelectorAll('#trkd button').forEach(x=>x.classList.toggle('on',x===b));TK.d=b.dataset.d;renderTracker()});
 loadSignals();setInterval(loadSignals,60000);
 
