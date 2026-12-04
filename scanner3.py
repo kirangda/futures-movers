@@ -202,10 +202,12 @@ STRAT = {   # Kraken Pro 3-year test (4 Dec 2023 - 3 Dec 2026), EU perps, 1M USD
     "boll":   dict(rank=5, name="Bollinger reclaim",      hold=5,  won=87.5, avg=-5.2, n=1750, liq=0,  side="LONG",  tf="4h", note="lost money after costs"),
     "rsi":    dict(rank=6, name="RSI oversold",           hold=5,  won=87.9, avg=-5.7, n=149,  liq=0,  side="LONG",  tf="4h", note="lost money after costs"),
     "fib4h":  dict(rank=7, name="4h Fib · 4h candle",     hold=10, won=92.6, avg=-1.1, n=7975, liq=26, side="LONG",  tf="4h", note="21:11 rules (long + short): lost money in the 3-year test, 26 liquidations"),
+    "blowS":  dict(rank=8, name="Blow-off top short (watch only)", hold=5, won=87.5, avg=49.5, n=32, liq=0, side="SHORT", tf="1d",
+                   note="WATCH ONLY, not traded by the bot: only 32 trades in 3 years (+49.6 € per trade in 2023-25, +49.1 € in 2025-26); too few to trust yet"),
 }
 # exits per strategy: target, safety stop (fraction against the entry; "fib" = at the 0.786 level, max 25%)
 EXIT = {"fibS1d": (0.10, "fib"), "trend": (0.02, 0.25), "trendS": (0.02, 0.25), "fibS4": (0.04, "fib"),
-        "boll": (0.012, None), "rsi": (0.012, None), "fib4h": (0.012, None)}
+        "boll": (0.012, None), "rsi": (0.012, None), "fib4h": (0.012, None), "blowS": (0.06, 0.20)}
 COMBO = ("fibS1d", "trend", "trendS", "fibS4")   # Kraken 3 years, 1,500 EUR, 500 EUR x2 per trade, max 3 open: +6,450 EUR (KuCoin 2.3 yrs +4,895 EUR)
 COMBO_LIMITS = {"fibS4": 2, "fibS1d": 1}; COMBO_SLOTS = 3
 AWAKE = (7, 23)                                  # tested entries: 07:00-23:00 Berlin only
@@ -467,13 +469,32 @@ def fib_short_v2(V, price, tf, h1_open_at=None):
     return _row(key, state="waiting", r=r, lvl=x, dist=(x - price) / price * 100, **base)
 
 
+def blow_short(V, price, h1_open_at=None):
+    """Blow-off top short (watch only) — the tested rule on the last CLOSED daily candle (UTC day): up >= 20% on the day,
+    day volume >= 2x the average of the 20 days before, close in the lower 60% of the day's range (upper wick), day volume
+    >= the volume rule. Entry at 06:00 UTC the next morning; -6% target, +20% stop, 5 days."""
+    dd = V["1d"]
+    if len(dd) < 22: return None
+    t, o, h, l, c, q = _arr(dd)
+    ret = c[-1] / c[-2] - 1; avgq = q[-21:-1].mean(); rng = h[-1] - l[-1]
+    if not (ret >= 0.20 and avgq > 0 and q[-1] >= 2 * avgq and rng > 0 and (c[-1] - l[-1]) / rng <= 0.6 and q[-1] >= VOL_MIN): return None
+    closed = float(t[-1]) + 86400; at = closed + 6 * 3600
+    row = _row("blowS", lvl=float(c[-1]), r24=ret * 100, vx=q[-1] / avgq, at_close=at, enter_at=at)
+    if time.time() < at: row.update(state="touched", entry=None)
+    elif time.time() - at <= 3600:
+        e = h1_open_at(at) if h1_open_at else None
+        _entry_state(row, float(e or price), price, at, 3600)
+    else: row.update(state="missed")
+    return row
+
+
 RANK = {"enter": 0, "touched": 1, "waiting": 2, "weak": 3, "missed": 3, "broken": 4}
 
 
 def setups(V, price, dmap, vrank, F=None, d=1, trend1d=1, h1_open_at=None):
     out = []
     for z in (trend_play(V, price, 1), trend_play(V, price, -1), boll_play(V, price), rsi_play(V, price),
-              fib_short_v2(V, price, "4h"), fib_short_v2(V, price, "1d", h1_open_at)):
+              fib_short_v2(V, price, "4h"), fib_short_v2(V, price, "1d", h1_open_at), blow_short(V, price, h1_open_at)):
         if z: out.append(z)
     if F is not None: out += fib_plays(V, F, d, price, trend1d)
     # 1) what to do now (enter > at level > waiting), 2) the strategy's backtest rank, 3) fewer warnings
@@ -532,6 +553,16 @@ def checklist(V, F, price, up_daily, vrank, SU, d=1, trend1d=1):
                      dict(label=f"24h volume at least {VOL_MIN/1e6:g}M USD", ok=qx >= VOL_MIN, value=f"{qx/1e6:.1f}M"),
                      dict(label=f"Then: a {'4h' if tf_ == '4h' else 'daily'} candle wicks up into the level and closes back below it, red"
                                 + ("" if tf_ == "4h" else " — enter at 07:00 the next morning"), ok=None, value="")]
+    td, to_, th, tl, tc, tq = _arr(dd_)
+    if len(tc) >= 22:
+        bret = (tc[-1] / tc[-2] - 1) * 100; bavg = tq[-21:-1].mean(); brng = th[-1] - tl[-1]; bpos = (tc[-1] - tl[-1]) / brng * 100 if brng > 0 else 50
+        rows["blowS"] = [dict(label="Last daily candle up at least 20%", ok=bret >= 20, value=f"{bret:+.1f}%"),
+                         dict(label="Day volume at least 2x the 20-day average", ok=bool(bavg > 0 and tq[-1] >= 2 * bavg), value=f"{tq[-1] / bavg:.1f}x" if bavg > 0 else "–"),
+                         dict(label="Closed in the lower 60% of the day's range (upper wick)", ok=bpos <= 60, value=f"{bpos:.0f}%"),
+                         dict(label=f"Day volume at least {VOL_MIN/1e6:g}M USD", ok=tq[-1] >= VOL_MIN, value=f"{tq[-1]/1e6:.1f}M"),
+                         dict(label="Then: short at 06:00 UTC (07:00 Berlin in winter) the next morning — watch only", ok=None, value="")]
+    else:
+        rows["blowS"] = [dict(label="Needs at least 22 daily candles", ok=False, value=f"{len(tc)}")]
     for key in rows:                                  # plain Python booleans (numpy bools break "is False")
         for x in rows[key]:
             if x["ok"] is not None: x["ok"] = bool(x["ok"])
@@ -600,6 +631,7 @@ def analyse(src, sym, base, meta):
         "rsi":   lambda z: (f"Rule: a 4h candle closes with RSI(14) below 30 while price is above the 4h EMA200. Enter right after that close. RSI now: {z['rsi']:.0f}."),
         "fibS4": lambda z: (f"Coin is down {z['r30']:+.0f}% over 30 days and in a falling 4h swing. Short only when a 4h candle wicks up into the Fib {z['r']} ({z['lvl']:.6g}) and closes back below it, red. Stop at the 0.786 level ({z['fail']:.6g})." if z.get('r') else f"Coin is down {z['r30']:+.0f}% over 30 days and in a falling 4h swing; the setup is off (closed above the 0.786 level)."),
         "fibS1d": lambda z: (f"Coin is down {z['r30']:+.0f}% over 30 days and in a falling daily swing. Short only when a DAILY candle wicks up into the Fib {z['r']} ({z['lvl']:.6g}) and closes back below it, red; then enter at 07:00 the next morning. Stop at the 0.786 level ({z['fail']:.6g})." if z.get('r') else f"Coin is down {z['r30']:+.0f}% over 30 days and in a falling daily swing; the setup is off (closed above the 0.786 level)."),
+        "blowS": lambda z: (f"WATCH ONLY (the bot does not trade it). The coin jumped {z['r24']:+.0f}% yesterday on {z['vx']:.1f}x its usual volume and closed well below the day's high. Rule: short at 06:00 UTC the next morning."),
         "fib4h": lambda z: (f"Price pulls back to the 4h Fib {z['r']} ({z['lvl']:.6g}) of the current 4h swing. Enter {z['side'].lower()} only when a 4h candle wicks into it and closes back {'above it, green' if z['side'] == 'LONG' else 'below it, red'}."),
     }
     strategies = []

@@ -109,6 +109,7 @@ def push_new_entries(d):
             tpp = abs(z["tp"] / z["entry"] - 1) * 100
             body = f"{z['name']} · {side} · entry ~{z['entry']:.6g} · target {z['tp']:.6g} ({'+' if side == 'LONG' else '−'}{tpp:.3g}%) · close by {z.get('hold', 5):g} days"
             if z.get("stop"): body += f"\nStop-loss: {z['stop']:.6g} ({abs(z['stop'] / z['entry'] - 1) * 100:.3g}% {'below' if side == 'LONG' else 'above'} entry) — set it right after entering"
+            if z.get("kind") == "blowS": body += "\n👁 Watch only: not a combo trade, the bot does not trade it (being tracked live first)"
             if z.get("combo") and not z.get("warn"): body += "\nCombo ✓ (max 3 open, max 2 × 4h Fib short, max 1 × 1d Fib short, one per coin)"
             if z.get("warn"): body += "\n⚠ " + "\n⚠ ".join(z["warn"])
             push(f"{r['base']}: enter {side.lower()} now" + (" ⚠" if z.get("warn") else (" · Combo" if z.get("combo") else "")), body,
