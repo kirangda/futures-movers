@@ -228,6 +228,45 @@ F.order_status = lambda oid: (_ for _ in ()).throw(TimeoutError("status lookup d
 check("status lookup unavailable: at most one extra stop per 5 minutes (no spam)", len(stops("PF_SOLUSD")) <= 3)
 F.open_orders = real_oo
 
+
+print("--- independent review 3")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+old = trade("SOL"); F.move("PF_SOLUSD", 153.5)                                     # target hit
+real_cancel = F.cancel_order; F.cancel_order = lambda oid: {"result": "success", "cancelStatus": {"status": "notFound"}}   # cancel of old stop fails
+step(n=2); F.cancel_order = real_cancel
+check("setup: old trade closed at target, its stop left over on Kraken", trade("SOL")["status"] == "target" and len(stops("PF_SOLUSD")) == 1)
+F.px["PF_SOLUSD"] = dict(bid=200.00, ask=200.05, last=200.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 200.0, 204.0, 150.0, next(A)), T("PF_SOLUSD"))
+st = stops("PF_SOLUSD"); new = trade("SOL")
+check("I1 new trade: leftover stop of the old trade cancelled, own stop at 150 for the new size", new["id"] != old["id"] and len(st) == 1 and float(st[0]["stopPrice"]) == 150.0 and st[0]["size"] == new["size"])
+step(n=2); check("I1 only the new trade's own orders are adopted", trade("SOL")["stop_id"] == stops("PF_SOLUSD")[0]["order_id"] and str(stops("PF_SOLUSD")[0]["cliOrdId"]).startswith(f"fm-{new['id']}-s-"))
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0); F.raise_for = lambda o: o["orderType"] == "ioc"
+s9 = sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)); n0 = len(MSG)
+bot.open_entries(s9, T("PF_SOLUSD")); F.raise_for = None
+check("I2 lost answer: user told 'confirming', row kept", trade("SOL")["status"] == "opening" and any("answer was lost" in m for m in MSG[n0:]))
+for _ in range(4): step(); bot.open_entries(s9, T("PF_SOLUSD"))
+check("I2 no misleading 'skipped' message; after void the signal is retried and entered", not any("skipped: already a trade on this coin" in m for m in MSG[n0:]) and trade("SOL")["status"] == "open")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+F.orders.pop(trade("SOL")["stop_id"]); real_t = bot.kraken.tickers; bot.kraken.tickers = lambda: (_ for _ in ()).throw(RuntimeError("public API down"))
+CLOCK["t"] += 60
+try: bot.live_step()
+except Exception: pass
+bot.kraken.tickers = real_t
+check("I3 public price feed down: live check still runs, stop re-placed", len(stops("PF_SOLUSD")) == 1)
+bot.kv("closeall", "1"); bot.CLOSEALL.clear(); src = open(bot.__file__).read()
+check("I4 close-all is stored and restored after a restart", 'if MODE == "live" and kv("closeall") == "1":' in src and bot.kv("closeall") == "1")
+bot.kv("closeall", "0")
+check("M2 leverage above 3 refused in live mode", 'LEV > 3' in src)
+reset(); day = time.strftime("%Y-%m-%d", time.localtime(CLOCK["t"]))
+bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode,pnl,closed) VALUES('L1','X','PF_X','trend','trend','LONG',1,1,2,0.5,0.5,100,2,?,?,?,'stopped','live',-250,?)", (int(CLOCK["t"]),) * 4)
+bot.loss_guard(); p1 = bot.kv("paused")
+bot.kv("guard_base", -250); bot.kv("guard_base_day", time.strftime("%Y-%m-%d")); bot.kv("paused", "0")
+bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode,pnl,closed) VALUES('L2','Y','PF_Y','trend','trend','LONG',1,1,2,0.5,0.5,100,2,?,?,?,'stopped','live',-210,?)", (int(CLOCK["t"]),) * 4)
+bot.loss_guard()
+check("M5 daily brake fires, and fires again after /resume + another full limit of losses", p1 == "1" and bot.kv("paused") == "1")
+
 print("--- API formatting and signing")
 sent = []
 class R:

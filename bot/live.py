@@ -75,6 +75,10 @@ class Live:
         k = (t.get("id"), text[:40])
         if time.time() - self.alerted.get(k, 0) > every: self.alerted[k] = time.time(); self.tg(text)
 
+    def tcid(self, t, tag):
+        """Client id of a protective order: carries the trade id, so only THIS trade's orders are ever adopted."""
+        return f"{PREFIX}-{t.get('id')}-{tag}-{int(time.time() * 1000)}"
+
     def _protect(self, t, which, size):
         """Place the reduce-only stop ('s') or target ('t'). Returns order_id, or None if Kraken rejected it."""
         tick = float(self.ins(t["sym"])["tickSize"]); d = 1 if t["side"] == "LONG" else -1
@@ -82,14 +86,15 @@ class Live:
         if which == "s":
             px = round_price(t["stop"], tick, up=(d == -1))
             r = self.p.send_order(orderType="stp", symbol=t["sym"], side=opp, size=size, stopPrice=px,
-                                  triggerSignal="last", reduceOnly=True, cliOrdId=self.new_cid(t["key"], "s"))
+                                  triggerSignal="last", reduceOnly=True, cliOrdId=self.tcid(t, "s"))
         else:
             px = round_price(t["tp"], tick, up=(d == -1))
             r = self.p.send_order(orderType="lmt", symbol=t["sym"], side=opp, size=size, limitPrice=px,
-                                  reduceOnly=True, cliOrdId=self.new_cid(t["key"], "t"))
+                                  reduceOnly=True, cliOrdId=self.tcid(t, "t"))
         st = self._st(r)
         if st.get("status") in ("placed", "partiallyFilled", "filled") and st.get("order_id"): return st["order_id"]
         self.log("protective order rejected", t["sym"], which, st.get("status"))
+        if which == "t": self._alert(t, f"⚠️ {t.get('coin')}: Kraken did not accept the target order ({st.get('status')}). Retrying every minute; the stop is unaffected.", every=3600)
         return None
 
     def _flatten(self, t, size, tag):
@@ -102,8 +107,9 @@ class Live:
     def _mine(self, O, t, kind):
         """Our open reduce-only orders of this kind on the symbol (adopted instead of placing a duplicate)."""
         want = ("stp", "stop") if kind == "s" else ("lmt",)
+        tag = f"{PREFIX}-{t.get('id')}-{kind}-"
         return [o for o in O if o["symbol"] == t["sym"] and o.get("reduceOnly") and str(o.get("orderType")) in want
-                and str(o.get("cliOrdId", "")).startswith(PREFIX)]
+                and str(o.get("cliOrdId", "")).startswith(tag)]
 
     # ------------------------------------------------------------------ entry
     def open(self, t, sig, bid, ask, margin, lev, free_margin):
@@ -112,6 +118,10 @@ class Live:
         'soft'/'skip' are only returned when nothing is (or remains) open on Kraken."""
         try:
             i = self.ins(t["sym"]); held = any(p["symbol"] == t["sym"] for p in self.p.open_positions())
+            old = [o for o in self.p.open_orders() if o["symbol"] == t["sym"] and str(o.get("cliOrdId", "")).startswith(PREFIX)]
+            for o in old: self._cancel(o["order_id"])                  # leftovers of an earlier bot trade on this coin
+            if old and [o for o in self.p.open_orders() if o["symbol"] == t["sym"] and str(o.get("cliOrdId", "")).startswith(PREFIX)]:
+                return "soft", "old bot orders on this market could not be cancelled yet"
         except Exception as e: return "soft", f"Kraken not readable right now ({type(e).__name__})"     # nothing sent yet
         if not i.get("tradeable", True) or i.get("suspended") or i.get("postOnly"): return "skip", "market not tradeable on Kraken right now"
         if free_margin is not None and free_margin < margin * 1.05: return "skip", f"not enough free margin on Kraken ({free_margin:,.0f} USD)"
@@ -157,14 +167,22 @@ class Live:
             try: self._one(t, now, ctx, close_cb, update_cb)
             except Exception as e:
                 self.log("reconcile error", t.get("coin"), type(e).__name__, e)
-                self._alert(t, f"⚠️ {t.get('coin')}: could not check the trade on Kraken ({type(e).__name__}). Retrying every minute; the stop on Kraken stays active.")
+                has_stop = bool(t.get("stop_id")) and t["stop_id"] in ctx["OID"]
+                self._alert(t, f"⚠️ {t.get('coin')}: could not check the trade on Kraken ({type(e).__name__}). Retrying every minute. "
+                               + ("Its stop is on Kraken." if has_stop else "Its stop is NOT confirmed — please check Kraken."))
         mine = {t["sym"] for t in trades}
         for sym, pos in P.items():
             if sym not in mine and sym not in self.warned:
                 self.warned.add(sym)
                 self.tg(f"ℹ️ Kraken shows a {pos.get('side')} position in {sym} that the bot did not open. The bot leaves it alone.")
-        for o in O:                                    # our leftover orders on symbols without a bot trade
-            if str(o.get("cliOrdId", "")).startswith(PREFIX) and o["symbol"] not in mine and o["symbol"] not in P:
+        ids_by_sym = {}
+        for t in trades: ids_by_sym.setdefault(t["sym"], set()).add(str(t.get("id")))
+        for o in O:                                    # our leftover orders: no bot trade on the symbol, or an older trade's
+            c = str(o.get("cliOrdId", ""))
+            if not c.startswith(PREFIX): continue
+            parts = c.split("-")
+            owner = parts[1] if len(parts) > 2 and c.startswith(PREFIX + "-") else None
+            if (o["symbol"] not in mine and o["symbol"] not in P) or (o["symbol"] in mine and owner and owner not in ids_by_sym[o["symbol"]]):
                 self._cancel(o["order_id"])
 
     def _fills(self, ctx):
@@ -218,7 +236,9 @@ class Live:
                     self._alert(t, f"⚠️ {t['coin']}: the stop is not visible on Kraken; a new one was placed less than 5 minutes ago. Waiting before placing another. Please check Kraken.", every=900)
                 else:
                     self.placed[t["id"]] = now
-                    sid = self._protect(t, "s", size)
+                    try: sid = self._protect(t, "s", size)
+                    except Exception as e:                  # stop can't even be attempted: close instead of staying unprotected
+                        self.log("stop placement error", e); sid = None
                     if sid:
                         update_cb(t, stop_id=sid); t["stop_id"] = sid
                         self._alert(t, f"🔁 {t['coin']}: stop order placed on Kraken again.", every=600)

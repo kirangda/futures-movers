@@ -235,6 +235,7 @@ def _try_entry(r, z, T):
     key = f"{r['base']}|{z['kind']}|{sid}"            # one trade per signal candle, even if the entry price is refined later
     with LOCK:
         if con.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone(): return
+        if con.execute("SELECT 1 FROM trades WHERE key=? AND status='opening'", (key,)).fetchone(): return   # being confirmed
     if z.get("warn"): skip(key, "⚠ " + "; ".join(z["warn"]), r, z, notify=False); return
     if kv("paused") == "1": skip(key, "bot is paused (/resume to restart)", r, z); return
     op = open_trades()
@@ -270,7 +271,10 @@ def _try_entry(r, z, T):
             con.execute("DELETE FROM trades WHERE key=? AND status='void'", (key,))
             con.execute(f"INSERT INTO trades({','.join(t)}) VALUES({','.join('?' * len(t))})", tuple(t.values()))
             t["id"] = con.execute("SELECT id FROM trades WHERE key=?", (key,)).fetchone()[0]
-        res, info = LIVE.open(t, sig, float(tk.get("bid") or 0), float(tk.get("ask") or 0), MARGIN, LEV, free)
+        try: res, info = LIVE.open(t, sig, float(tk.get("bid") or 0), float(tk.get("ask") or 0), MARGIN, LEV, free)
+        except Exception as e:                                    # result unknown: the row stays 'opening' and reconcile decides
+            tg(f"⏳ {r['base']}: entry order sent but Kraken's answer was lost ({type(e).__name__}). Confirming from Kraken within 3 minutes; if nothing was filled, the signal is retried.")
+            return
         if res == "pending":                                      # keep the 'opening' row: reconcile confirms it from Kraken
             PENDING.pop(key, None)
             with LOCK: con.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?)", (key, now, "opening"))
@@ -345,13 +349,16 @@ def commands():
                 c = w[0].split("@")[0].lower() if w else ""
                 if c == "/status": tg(status_text())
                 elif c == "/pause": kv("paused", "1"); tg("⏸ Paused: no new trades. Open trades keep their target/stop/time limit. /resume to restart.")
-                elif c == "/resume": kv("paused", "0"); tg("▶️ Resumed: new signals will be traded again.")
+                elif c == "/resume" and CLOSEALL.is_set(): tg("Close-all is still running; /resume works once it reports done.")
+                elif c == "/resume":
+                    today = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+                    kv("guard_base", realized(int(today))); kv("guard_base_day", time.strftime("%Y-%m-%d")); kv("paused", "0"); tg("▶️ Resumed: new signals will be traded again.")
                 elif c == "/balance": tg(balance_text())
                 elif c == "/trades": tg(trades_text())
                 elif c == "/closeall":
                     if MODE != "live": tg("/closeall only applies in live mode.")
                     elif len(w) > 1 and w[1].lower() == "yes":
-                        kv("paused", "1"); tg("🚨 Closing all bot positions at market and pausing new trades…")
+                        kv("paused", "1"); kv("closeall", "1"); tg("🚨 Closing all bot positions at market and pausing new trades…")
                         CLOSEALL.set()
                     else: tg("This closes ALL bot positions at market price and pauses the bot. To confirm send: /closeall yes")
                 elif c in ("/help", "/start"): tg("Commands:\n/status – account and open trades\n/pause – stop new trades\n/resume – trade again\n/trades – totals per strategy + last 10 trades\n/balance – Kraken futures wallet\n/closeall – (live only) close everything at market")
@@ -394,7 +401,7 @@ def live_step():
         LIVE.reconcile([t for t in open_trades() if t.get("mode") == "live"], int(time.time()), close, update_trade)
         kv("rec_fail", 0)
         if CLOSEALL.is_set() and not [t for t in open_trades() if t.get("mode") == "live"]:   # done only when Kraken confirmed every exit
-            CLOSEALL.clear(); tg("✅ Close-all done: Kraken confirms every bot position is closed. The bot stays paused; /resume to trade again.")
+            CLOSEALL.clear(); kv("closeall", "0"); tg("✅ Close-all done: Kraken confirms every bot position is closed. The bot stays paused; /resume to trade again.")
     except Exception as e:
         n = int(kv("rec_fail") or 0) + 1; kv("rec_fail", n); log("reconcile failed", type(e).__name__, safe(e)[:200])
         if n == 5: tg(f"⚠️ Bot: could not read positions/orders from Kraken for 5 minutes ({type(e).__name__}). Stops on Kraken stay active; retrying.")
@@ -403,8 +410,9 @@ def live_step():
 def loss_guard():
     """Emergency brake: after a loss of DAILY_LOSS_LIMIT in one day, no new entries until /resume (open trades keep their exits)."""
     today = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
-    if kv("paused") != "1" and realized(int(today)) <= -DAILY_STOP and kv("guard_day") != time.strftime("%Y-%m-%d"):
-        kv("paused", "1"); kv("guard_day", time.strftime("%Y-%m-%d"))
+    day = time.strftime("%Y-%m-%d"); base = float(kv("guard_base") or 0) if kv("guard_base_day") == day else 0.0
+    if kv("paused") != "1" and realized(int(today)) - base <= -DAILY_STOP:
+        kv("paused", "1"); kv("guard_day", day)
         tg(f"🛑 Daily loss limit reached ({eur(realized(int(today)))}). New trades are paused; open trades keep their stop and target. Send /resume to continue.")
 
 
@@ -419,6 +427,8 @@ def main():
     os.environ["TZ"] = "Europe/Berlin"; time.tzset()
     if MODE not in ("paper", "live"):
         print("MODE must be paper or live."); sys.exit(1)
+    if MODE == "live" and LEV > 3:
+        print("LEVERAGE above 3 is refused in live mode: the 25% safety stop would sit beyond the liquidation price."); sys.exit(1)
     if MODE == "live" and not (KEY and SECRET):
         print("MODE=live needs KRAKEN_KEY and KRAKEN_SECRET."); sys.exit(1)
     if MODE == "live":
@@ -427,15 +437,17 @@ def main():
     else:
         tg(f"🤖 Bot started ({MODE} mode). Account {equity():,.2f} € · {MARGIN:.0f} € x{LEV:g} per trade · max {SLOTS} open\n{balance_text()}\nSend /help for commands.")
     kv("heartbeat", int(time.time()))                       # the first scan after a restart can take ~1 minute
+    if MODE == "live" and kv("closeall") == "1":
+        CLOSEALL.set(); tg("🚨 Close-all was still running before the restart — continuing.")
     threading.Thread(target=sender, daemon=True).start()
     threading.Thread(target=commands, daemon=True).start()
     fails = 0
     while True:
         t0 = time.time()
         try:
+            if LIVE: live_step()                                # first, and independent of the public price feed
             T = kraken.tickers()
             manage_exits(T)
-            if LIVE: live_step()
             loss_guard()
             scan = scanner3.run()
             open_entries(scan, kraken.tickers())                # fresh bid/ask: the scan itself takes ~15 s

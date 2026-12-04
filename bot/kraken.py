@@ -5,7 +5,7 @@ import base64, hashlib, hmac, threading, time, urllib.parse
 from decimal import Decimal
 import requests
 
-_NONCE = {"n": 0}; _NLOCK = threading.Lock()
+_NONCE = {"n": 0}; _NLOCK = threading.Lock(); _PLOCK = threading.Lock()   # _PLOCK: one private call at a time
 
 
 def _nonce():
@@ -54,7 +54,9 @@ _INS = {"t": 0, "d": {}}
 def instruments():
     """{symbol: instrument} (tickSize, contractValueTradePrecision, tradeable, suspended), cached for 10 minutes."""
     if time.time() - _INS["t"] > 600 or not _INS["d"]:
-        _INS["d"] = {i["symbol"]: i for i in _get("/derivatives/api/v3/instruments")["instruments"]}; _INS["t"] = time.time()
+        try: _INS["d"] = {i["symbol"]: i for i in _get("/derivatives/api/v3/instruments")["instruments"]}; _INS["t"] = time.time()
+        except Exception:
+            if not _INS["d"]: raise                       # no cache at all yet
     return _INS["d"]
 
 
@@ -78,6 +80,9 @@ class Private:
         self.key, self.secret = key.strip(), secret.strip(); self.prefix = None   # learned on first call
 
     def _signed(self, method, path, params=None):
+        with _PLOCK: return self._signed_locked(method, path, params)
+
+    def _signed_locked(self, method, path, params=None):
         params = {k: num(v) for k, v in (params or {}).items() if v is not None}
         post = urllib.parse.urlencode(params)
         last = None
