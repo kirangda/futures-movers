@@ -32,7 +32,7 @@ TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 KEY, SECRET = os.getenv("KRAKEN_KEY", "").strip(), os.getenv("KRAKEN_SECRET", "").strip()
 DB = os.getenv("BOT_DB", os.path.join(HERE, "bot.db"))
 EVERY = int(os.getenv("EVERY_SEC", "60"))
-DAILY_STOP = float(os.getenv("DAILY_LOSS_LIMIT", str(2 * MARGIN if MODE == "live" else START * 0.5)))   # emergency brake per day
+DAILY_STOP = float(os.getenv("DAILY_LOSS_LIMIT", str(MARGIN if MODE == "live" else START * 0.5)))   # 3-yr worst day was 0.87x margin
 CUR = "USD" if MODE == "live" else "€"
 
 COMBO = list(scanner3.COMBO)                   # priority order: fibS1d, trend, trendS, fibS4
@@ -111,7 +111,7 @@ def fmt(p): return f"{p:.6g}"
 # ---------------------------------------------------------------- account
 def open_trades():
     """Open trades, including live entries still being confirmed ('opening'): they hold their slot."""
-    with LOCK: return [dict(r) for r in con.execute("SELECT * FROM trades WHERE status IN ('open','opening') ORDER BY opened")]
+    with LOCK: return [dict(r) for r in con.execute("SELECT * FROM trades WHERE status IN ('open','opening') AND mode=? ORDER BY opened", (MODE,))]
 
 
 def realized(since=0):
@@ -235,7 +235,7 @@ def _try_entry(r, z, T):
     key = f"{r['base']}|{z['kind']}|{sid}"            # one trade per signal candle, even if the entry price is refined later
     with LOCK:
         if con.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone(): return
-        if con.execute("SELECT 1 FROM trades WHERE key=? AND status='opening'", (key,)).fetchone(): return   # being confirmed
+        if con.execute("SELECT 1 FROM trades WHERE key=? AND status!='void'", (key,)).fetchone(): return   # already handled / being confirmed
     if z.get("warn"): skip(key, "⚠ " + "; ".join(z["warn"]), r, z, notify=False); return
     if kv("paused") == "1": skip(key, "bot is paused (/resume to restart)", r, z); return
     op = open_trades()
@@ -276,7 +276,7 @@ def _try_entry(r, z, T):
             tg(f"⏳ {r['base']}: entry order sent but Kraken's answer was lost ({type(e).__name__}). Confirming from Kraken within 3 minutes; if nothing was filled, the signal is retried.")
             return
         if res == "pending":                                      # keep the 'opening' row: reconcile confirms it from Kraken
-            PENDING.pop(key, None)
+            PENDING.pop(key, None); update_trade(t, exit_reason="reported_filled")
             with LOCK: con.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?)", (key, now, "opening"))
             tg(f"⏳ {r['base']}: entry sent, {info}."); return
         if res == "closed":                                       # stop rejected -> closed again at once: record the round trip
@@ -299,7 +299,7 @@ def _try_entry(r, z, T):
         con.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?)", (key, now, "opened"))
     dl = time.strftime("%a %d %b %H:%M", time.localtime(t["deadline"]))
     tg(f"{'🟢' if d == 1 else '🔴'} {r['base']}: {side} opened ({MODE.upper() if MODE == 'live' else MODE})\n{z['name']} · {MARGIN:.0f} {CUR} x{LEV:g}"
-       + ((f" · size {t['size']:g} · " + ("stop and target are on Kraken" if info.get("stop_id") else "⚠️ stop NOT in place yet, the bot retries every minute")) if MODE == "live" else "") + "\n"
+       + ((f" · size {t['size']:g} · " + (("stop and target are on Kraken" if info.get("tp_id") else "stop is on Kraken, target is retried every minute") if info.get("stop_id") else "⚠️ stop NOT in place yet, the bot retries every minute")) if MODE == "live" else "") + "\n"
        f"Entry {fmt(fill)} (signal {fmt(sig)})\nTarget {fmt(t['tp'])} ({'+' if d == 1 else '−'}{tp_pct * 100:.3g}%)\n"
        f"Stop {fmt(t['stop'])} ({'−' if d == 1 else '+'}{st_pct * 100:.3g}%)\nTime limit {dl}\nOpen trades {len(op) + 1}/{SLOTS}")
 
@@ -368,7 +368,7 @@ def commands():
 
 def trades_text():
     with LOCK:
-        rows = [dict(r) for r in con.execute("SELECT * FROM trades WHERE status!='void' ORDER BY opened")]
+        rows = [dict(r) for r in con.execute("SELECT * FROM trades WHERE status!='void' AND mode=? ORDER BY opened", (MODE,))]
     closed = [t for t in rows if t["status"] not in ("open", "opening")]
     if not rows: return "No trades yet."
     out = [f"All trades: {len(rows)} ({len(closed)} closed, {len(rows) - len(closed)} open)",
@@ -400,7 +400,16 @@ def live_step():
     try:
         LIVE.reconcile([t for t in open_trades() if t.get("mode") == "live"], int(time.time()), close, update_trade)
         kv("rec_fail", 0)
-        if CLOSEALL.is_set() and not [t for t in open_trades() if t.get("mode") == "live"]:   # done only when Kraken confirmed every exit
+        lt = [t for t in open_trades() if t.get("mode") == "live"]
+        if CLOSEALL.is_set() and lt:                                   # Kraken flat for 10 min but fills never add up -> stop waiting
+            try: held = {p["symbol"] for p in LIVE.p.open_positions()}
+            except Exception: held = None
+            n = int(kv("ca_flat") or 0) + 1 if held is not None and not any(t["sym"] in held for t in lt) else 0
+            kv("ca_flat", n)
+            if n >= 10:
+                CLOSEALL.clear(); kv("closeall", "0")
+                tg("⚠️ Close-all: Kraken shows none of the bot's positions for 10 minutes, but some exits could not be confirmed from fills. Please check Kraken; the bot stays paused (/resume works now).")
+        if CLOSEALL.is_set() and not lt:                               # done only when Kraken confirmed every exit
             CLOSEALL.clear(); kv("closeall", "0"); tg("✅ Close-all done: Kraken confirms every bot position is closed. The bot stays paused; /resume to trade again.")
     except Exception as e:
         n = int(kv("rec_fail") or 0) + 1; kv("rec_fail", n); log("reconcile failed", type(e).__name__, safe(e)[:200])

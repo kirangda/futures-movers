@@ -11,7 +11,7 @@ INS = {"PF_WIFUSD": dict(symbol="PF_WIFUSD", tickSize=0.0001, contractValueTrade
        "PF_ETHUSD": dict(symbol="PF_ETHUSD", tickSize=0.1, contractValueTradePrecision=3, tradeable=True)}
 kraken.instruments = lambda: INS
 CLOCK = {"t": 1_800_000_000.0}
-iso = lambda ts: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(ts))
+iso = lambda ts: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + f".{int(round((ts % 1) * 1000)):03d}Z"
 class Fake:
     def __init__(s):
         s.pos, s.orders, s.FL, s.px, s.lev, s.calls = {}, {}, [], {}, {}, []
@@ -43,8 +43,8 @@ class Fake:
                 if size <= 0: return ok("cancelled")
             if s.partial and o["orderType"] == "ioc": size = s.partial
             s._fill(sym, side, size, price, oid, o.get("cliOrdId"), "taker")
-            if s.no_events and o["orderType"] == "ioc": return ok("filled")
-            return ok("filled", [{"type": "EXECUTION", "price": price, "amount": size}])
+            if s.no_events and o["orderType"] == "ioc": return ok(s.no_events if isinstance(s.no_events, str) else "filled")
+            return ok("placed", [{"type": "EXECUTION", "price": price, "amount": size}])     # Kraken's documented example: 'placed' + EXECUTION
         if o["orderType"] == "stp" and s.reject_stop: return ok("invalidPrice")
         s.orders[oid] = dict(o, order_id=oid, size=size, reduceOnly=ro)
         if o["orderType"] == "stp" and s.raise_after_stop: raise TimeoutError("timeout after the order reached Kraken")
@@ -53,9 +53,16 @@ class Fake:
     def open_positions(s):
         if s.empty_pos_once: s.empty_pos_once = (s.empty_pos_once - 1) if isinstance(s.empty_pos_once, int) and s.empty_pos_once is not True else False; return []
         return [dict(p) for p in s.pos.values()]
-    def open_orders(s): return [dict(o) for o in s.orders.values()]
-    def order_status(s, oid): return "TRIGGER_PLACED" if oid in s.orders else "CANCELLED"
-    def fills(s, last=None): return list(s.FL) if last is None else []
+    def open_orders(s):     # real field names: orderType 'stop' for stops, unfilledSize instead of size
+        return [dict({k: v for k, v in o.items() if k != "size"}, orderType="stop" if o["orderType"] == "stp" else o["orderType"], unfilledSize=o["size"]) for o in s.orders.values()]
+    def order_status(s, order_id=None, cli_ord_id=None):
+        if order_id: return ("TRIGGER_PLACED" if s.orders[order_id]["orderType"] == "stp" else "ENTERED_BOOK") if order_id in s.orders else None   # None: >5 s old
+        return None
+    def fills(s, last=None):  # 100 per page, newest first, strictly before lastFillTime
+        L = sorted(s.FL, key=lambda f: f["fillTime"], reverse=True)
+        if last is not None: L = [f for f in L if f["fillTime"] < last]
+        s.fill_calls = getattr(s, "fill_calls", 0) + 1
+        return L[:100]
     def move(s, sym, last, liquidate=False):
         s.px[sym] = dict(bid=last, ask=last, last=last)
         if liquidate and sym in s.pos:
@@ -83,7 +90,9 @@ def step(dt=60, n=1):
         CLOCK["t"] += dt; bot.live_step()
 def trade(coin): r = bot.con.execute("SELECT * FROM trades WHERE coin=? ORDER BY id DESC", (coin,)).fetchone(); return dict(r) if r else None
 def stops(sym): return [o for o in F.orders.values() if o["symbol"] == sym and o["orderType"] == "stp"]
-def reset(): bot.CLOSEALL.clear(); bot.kv("paused", "0"); F.__init__(); bot.LIVE.p = F; bot.LIVE.gone.clear(); bot.LIVE.warned.clear(); bot.con.execute("DELETE FROM trades"); bot.con.execute("DELETE FROM seen"); bot.PENDING.clear(); bot.SOFT.clear()
+def reset():
+    for a_ in ("order_status", "open_orders", "open_positions", "fills", "cancel_order", "send_order"): F.__dict__.pop(a_, None)
+    bot.CLOSEALL.clear(); bot.kv("paused", "0"); F.__init__(); bot.LIVE.p = F; bot.LIVE.gone.clear(); bot.LIVE.warned.clear(); bot.con.execute("DELETE FROM trades"); bot.con.execute("DELETE FROM seen"); bot.PENDING.clear(); bot.SOFT.clear()
 A = iter(range(1000, 9999))
 
 print("--- normal operation")
@@ -224,7 +233,7 @@ bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, n
 real_oo = F.open_orders; F.open_orders = lambda: [o for o in real_oo() if o["orderType"] != "stp"]     # list hides triggers
 step(n=10)
 check("hidden but active stop confirmed via order status: no duplicate stops in 10 minutes", len(stops("PF_SOLUSD")) == 1)
-F.order_status = lambda oid: (_ for _ in ()).throw(TimeoutError("status lookup down")); step(n=10)
+F.order_status = lambda order_id=None, cli_ord_id=None: (_ for _ in ()).throw(TimeoutError("status lookup down")); step(n=10)
 check("status lookup unavailable: at most one extra stop per 5 minutes (no spam)", len(stops("PF_SOLUSD")) <= 3)
 F.open_orders = real_oo
 
@@ -267,6 +276,46 @@ bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,ent
 bot.loss_guard()
 check("M5 daily brake fires, and fires again after /resume + another full limit of losses", p1 == "1" and bot.kv("paused") == "1")
 
+
+print("--- review B (line-by-line + API)")
+reset(); F.no_events = "placed"; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.no_events = False
+check("B1 IOC answered 'placed' without events: NOT deleted, kept as unconfirmed", trade("SOL")["status"] == "opening")
+step(); check("B1 next minute: adopted with stop + target", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
+reset(); F.no_events = "filled"; F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.no_events = False
+real_pos = F.open_positions; F.open_positions = lambda: []; F_fl = list(F.FL); F.FL.clear(); n0 = len(MSG)
+step(n=8)
+check("B2 'filled' entry + positions/fills invisible for 8 min: never voided, user alerted", trade("SOL")["status"] == "opening" and any("reported the entry as filled" in m for m in MSG[n0:]))
+F.open_positions = real_pos; F.FL[:] = F_fl; step()
+check("B2 once visible: adopted and protected", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+hid = F.open_orders; F.open_orders = lambda: [o for o in hid() if o["orderType"] != "stop"]; so = F.order_status; F.order_status = lambda order_id=None, cli_ord_id=None: None
+step(n=10); F.open_orders = hid; F.order_status = so
+check("B4 status lookup returns nothing: treated as unknown → max 1 extra stop per 5 min", 1 <= len(stops("PF_SOLUSD")) <= 3)
+reset()
+bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode) VALUES('p1','SOL','PF_SOLUSD','trend','trend','LONG',150,150,153,112.5,75,500,2,?,?,?,'open','paper')", (int(CLOCK["t"]), int(CLOCK["t"]) + 9999, int(CLOCK["t"])))
+F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+check("B5 an old PAPER trade does not block or count in live mode", trade("SOL")["mode"] == "live" and trade("SOL")["status"] == "open" and len(bot.open_trades()) == 1)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+bot.kv("paused", "1"); bot.kv("closeall", "1"); bot.CLOSEALL.set(); n0 = len(MSG)
+F.fills = lambda last=None: []                     # Kraken's fills never show the exits
+step(n=14); F.__dict__.pop("fills", None)
+check("B6 close-all can't block forever: released after 10 min flat with a warning", not bot.CLOSEALL.is_set() and any("could not be confirmed" in m for m in MSG[n0:]))
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+for i in range(260): F._fill("PF_ETHUSD", "buy", 0.001, 2000, f"m{i}", None, "taker"); CLOCK["t"] += 0.0004 if i % 3 else 0   # 260 manual fills, shared timestamps
+F.pos.pop("PF_ETHUSD", None); bot.LIVE.warned.add("PF_ETHUSD")
+F.move("PF_SOLUSD", 153.5); F.fill_calls = 0; step(n=2)
+check(f"B3 >100 fills with shared timestamps: exit still confirmed ({F.fill_calls} fill pages read)", trade("SOL")["status"] == "target")
+F.fill_calls = 0; step(n=5); check(f"B3 afterwards only 1 page per check ({F.fill_calls} calls in 5 min)", F.fill_calls <= 5)
+reset(); F.pos["PF_ETHUSD"] = dict(symbol="PF_ETHUSD", side="long", size=1, price=2000)
+F.orders["x"] = dict(order_id="x", symbol="PF_ETHUSD", orderType="stp", side="sell", size=1, stopPrice=1900, reduceOnly=True, cliOrdId="fm-77-s-1")
+step(); check("B minor: an old bot stop on YOUR position is cancelled (it could close your trade)", "x" not in F.orders and "PF_ETHUSD" in F.pos)
+
 print("--- API formatting and signing")
 sent = []
 class R:
@@ -277,8 +326,9 @@ class S:
 kraken._TL.s = S(); P = kraken.Private("key", "c2VjcmV0"); P.prefix = ""
 P.send_order(orderType="lmt", symbol="PF_PEPEUSD", side="buy", size=15000.0, limitPrice=1.001e-05, reduceOnly=True)
 P.set_leverage("PF_PEPEUSD", 2.0)
-check("I7 numbers in plain decimals", "limitPrice=0.00001001" in sent[0][2] and "size=15000&" in sent[0][2] and "reduceOnly=true" in sent[0][2] and "e-" not in sent[0][2])
-check("I8 leverage: PUT with query string 'maxLeverage=2'", sent[1][0] == "PUT" and sent[1][1].endswith("?symbol=PF_PEPEUSD&maxLeverage=2") and sent[1][2] is None)
+check("I7 numbers in plain decimals", "limitPrice=0.00001001" in sent[0][1] and "size=15000&" in sent[0][1] and "reduceOnly=true" in sent[0][1] and "e-" not in sent[0][1].split("?")[1])
+check("I8 leverage: PUT with query string 'maxLeverage=2'", sent[1][0] == "PUT" and sent[1][1].endswith("?symbol=PF_PEPEUSD&maxLeverage=2"))
+check("B: order parameters in the query string as documented (not in a body)", "?orderType=lmt" in sent[0][1] and "limitPrice=0.00001001" in sent[0][1] and sent[0][2] is None)
 ns = [int(kraken._nonce()) for _ in range(1000)]; check("M5 nonces strictly increasing", all(b > a for a, b in zip(ns, ns[1:])))
 check("rounding helpers", live.round_size(1503.9, 0) == 1503 and live.round_size(0.00337, 4) == 0.0033 and live.round_size(15999, -3) == 15000 and live.round_price(0.142291, 0.0001, True) == 0.1423)
 print("ALL PASS" if ok else "SOME FAILED")

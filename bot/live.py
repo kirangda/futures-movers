@@ -12,12 +12,18 @@ Every minute (reconcile), per trade and isolated from the others: adopt/void unc
 missing stop/target, close at the time limit (target cancelled first, stop kept until flat), record exits from fills.
 """
 import hashlib, time
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 
 import kraken
 
 PREFIX = "fm"                       # every bot order carries a client id starting with this
+REJECTED = {"insufficientAvailableFunds", "wouldCauseLiquidation", "maxPositionViolation", "fixedLeverageTooHigh",
+            "tooManySmallOrders", "tooManyOrders", "makerProtectionOrderLimitExceeded", "invalidPrice", "invalidSize",
+            "outsidePriceCollar", "wouldIncreasePriceDislocation", "marketSuspended", "marketInactive", "marketIsPostOnly",
+            "marketIsCancelOnly", "postWouldExecute", "selfFill", "wouldNotReducePosition", "clientOrderIdTooBig",
+            "clientOrderIdTooLong", "clientOrderIdInvalid", "wouldProcessAfterSpecifiedTime", "invalidDomainConfiguration"}
+GONE = {"CANCELLED", "FULLY_EXECUTED", "REJECTED", "TRIGGER_ACTIVATION_FAILURE"}
 TOL = 1e-9
 
 
@@ -57,7 +63,7 @@ def full(n, size): return n >= size * (1 - 1e-6) - TOL
 class Live:
     def __init__(self, priv, log, tg, max_slip=0.005):
         self.p, self.log, self.tg, self.max_slip = priv, log, tg, max_slip
-        self.warned, self.gone, self.alerted, self.placed = set(), {}, {}, {}
+        self.warned, self.gone, self.alerted, self.placed, self.fill_cache = set(), {}, {}, {}, {}
 
     # ------------------------------------------------------------------ helpers
     def ins(self, sym):
@@ -138,9 +144,9 @@ class Live:
                               limitPrice=cap, cliOrdId=t["cid"])          # an exception here leaves the row 'opening'
         st = self._st(r); n, px = executions(st); s = st.get("status")
         if not n:
-            if s in ("filled", "partiallyFilled"): return "pending", "Kraken reports a fill; confirming from positions"
             if s in ("iocWouldNotExecute", "cancelled"): return "soft", f"price beyond the {self.max_slip * 100:g}% cap ({fmtp(cap)})"
-            return "skip", f"Kraken rejected the order: {s}"
+            if s in REJECTED: return "skip", f"Kraken rejected the order: {s}"
+            return "pending", f"Kraken answered '{s}' without fill details; confirming from Kraken"     # placed/filled/unknown
         t = dict(t, size=n, entry=px)
         try: sid = self._protect(t, "s", n)
         except Exception as e:                                      # unknown whether placed: reconcile adopts or places it
@@ -182,20 +188,27 @@ class Live:
             if not c.startswith(PREFIX): continue
             parts = c.split("-")
             owner = parts[1] if len(parts) > 2 and c.startswith(PREFIX + "-") else None
-            if (o["symbol"] not in mine and o["symbol"] not in P) or (o["symbol"] in mine and owner and owner not in ids_by_sym[o["symbol"]]):
+            if o["symbol"] not in mine or (owner and owner not in ids_by_sym[o["symbol"]]):
                 self._cancel(o["order_id"])
 
     def _fills(self, ctx):
-        """Fills back to the oldest tracked trade (Kraken gives 100 per page; up to 20 pages)."""
+        """All fills back to the oldest tracked trade, from a cache that only fetches what is new: normally one page
+        (100 newest) per call; older pages only to close a gap, with an inclusive time boundary and de-duplication."""
         if ctx["fills"] is None:
-            since = ctx.get("since", 0); out = self.p.fills(); page = out
-            for _ in range(19):
-                if len(page) < 100 or _ts(page[-1]["fillTime"]) < since: break
-                page = self.p.fills(page[-1]["fillTime"]); out += page
-            seen, uniq = set(), []
-            for f in out:
-                if f["fill_id"] not in seen: seen.add(f["fill_id"]); uniq.append(f)
-            ctx["fills"] = uniq
+            since = ctx.get("since", 0)
+            page = self.p.fills(); new = list(page)
+            known = self.fill_cache
+            def covered(pg):                                   # page reaches into what we already have, or past 'since'
+                return len(pg) < 100 or any(f["fill_id"] in known for f in pg) or _ts(pg[-1]["fillTime"]) < since
+            n = 0
+            while not covered(page) and n < 19:
+                n += 1; time.sleep(1.2 if n > 1 else 0)          # stay far below Kraken's rate limit (25 units/page)
+                oldest = page[-1]["fillTime"]
+                bound = datetime.fromtimestamp(_ts(oldest) + 0.001, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+                page = self.p.fills(bound); new += page        # +1 ms: fills sharing the oldest timestamp are not skipped
+            for f in new: known[f["fill_id"]] = f
+            for fid in [k for k, f in known.items() if _ts(f["fillTime"]) < since - 86400]: known.pop(fid)
+            ctx["fills"] = sorted(known.values(), key=lambda f: _ts(f["fillTime"]), reverse=True)
         return ctx["fills"]
 
     def _one(self, t, now, ctx, close_cb, update_cb):
@@ -216,9 +229,16 @@ class Live:
                 if F:                                  # it was filled and is already flat again (e.g. stopped while the bot was down)
                     n = sum(float(f["size"]) for f in F); px = sum(float(f["size"]) * float(f["price"]) for f in F) / n
                     update_cb(t, status="open", size=n, orig_size=n, entry=px); t.update(status="open", size=n, orig_size=n, entry=px)
-                elif now - t["opened"] > 180:
-                    update_cb(t, status="void"); return
-                else: return
+                else:
+                    self.gone[t["id"]] = self.gone.get(t["id"], 0) + 1
+                    if now - t["opened"] < 180 or self.gone[t["id"]] < 3: return
+                    if t.get("exit_reason") == "reported_filled":      # Kraken said filled: never drop it silently
+                        self._alert(t, f"⚠️ {t['coin']}: Kraken reported the entry as filled, but no position or fill is visible yet. The trade stays tracked; please check Kraken.")
+                        return
+                    try: s = self.p.order_status(cli_ord_id=t.get("cid"))
+                    except Exception: return                            # can't verify -> keep waiting
+                    if s in ("ENTERED_BOOK", "TRIGGER_PLACED"): return
+                    update_cb(t, status="void"); self.gone.pop(t["id"], None); return
         if pos:
             self.gone.pop(t["id"], None)
             size = float(pos["size"])
@@ -299,7 +319,8 @@ class Live:
         if not t.get("stop_id"): return "gone"
         try: s = self.p.order_status(t["stop_id"])
         except Exception: return "unknown"
-        return "alive" if s in ("TRIGGER_PLACED", "ENTERED_BOOK") else "gone"
+        if s in ("TRIGGER_PLACED", "ENTERED_BOOK"): return "alive"
+        return "gone" if s in GONE else "unknown"
 
     def _cancel(self, oid):
         try: self.p.cancel_order(oid)

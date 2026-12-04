@@ -83,18 +83,17 @@ class Private:
         with _PLOCK: return self._signed_locked(method, path, params)
 
     def _signed_locked(self, method, path, params=None):
-        params = {k: num(v) for k, v in (params or {}).items() if v is not None}
-        post = urllib.parse.urlencode(params)
+        params = {k: ([num(x) for x in v] if isinstance(v, (list, tuple)) else num(v)) for k, v in (params or {}).items() if v is not None}
+        post = urllib.parse.urlencode(params, doseq=True)
         last = None
         for prefix in ([self.prefix] if self.prefix is not None else ["", "/derivatives"]):
             nonce = _nonce()
             msg = (post + nonce + prefix + path).encode()
             sig = hmac.new(base64.b64decode(self.secret), hashlib.sha256(msg).digest(), hashlib.sha512).digest()
             h = {"APIKey": self.key, "Nonce": nonce, "Authent": base64.b64encode(sig).decode()}
-            inbody = method == "POST"                 # POST: form body (as ccxt); GET/PUT: query string
-            url = BASE + "/derivatives" + path + (("?" + post) if post and not inbody else "")
-            if inbody: h["Content-Type"] = "application/x-www-form-urlencoded"
-            r = _s().request(method, url, headers=h, data=post if inbody else None, timeout=15)
+            # Kraken documents every parameter "in: query" (also for POST/PUT); the signed postData is that query string
+            url = BASE + "/derivatives" + path + (("?" + post) if post else "")
+            r = _s().request(method, url, headers=h, timeout=15)
             j = r.json() if r.headers.get("content-type", "").startswith("application/json") else {"result": "error", "error": r.text[:200]}
             if j.get("result") == "success":
                 self.prefix = prefix; return j
@@ -129,9 +128,11 @@ class Private:
     def open_orders(self):
         return self._signed("GET", "/api/v3/openorders").get("openOrders", [])
 
-    def order_status(self, order_id):
-        """Kraken's status for one order or trigger (e.g. TRIGGER_PLACED, ENTERED_BOOK, CANCELLED, FULLY_EXECUTED)."""
-        o = self._signed("POST", "/api/v3/orders/status", {"orderIds": order_id}).get("orders") or []
+    def order_status(self, order_id=None, cli_ord_id=None):
+        """Kraken's status for one order/trigger (TRIGGER_PLACED, ENTERED_BOOK, FULLY_EXECUTED, CANCELLED, REJECTED, ...).
+        None = Kraken returned nothing (only covers open orders and those closed in the last 5 s)."""
+        p = {"orderIds": [order_id]} if order_id else {"cliOrdIds": [cli_ord_id]}
+        o = self._signed("POST", "/api/v3/orders/status", p).get("orders") or []
         return o[0].get("status") if o else None
 
     def fills(self, last_fill_time=None):
