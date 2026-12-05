@@ -95,6 +95,9 @@ class Live:
         self.alerted, self.mem, self.fill_cache, self.warned, self.flatread = {}, {}, {}, set(), {}
         self.last_fetch = 0
         self.mark_sent = lambda t, size: None     # bot.py: records in the DB that the entry is about to be sent (+ size)
+        self.load_noted = lambda: set()           # bot.py: symbols already reported as "not the bot's" (kept across restarts)
+        self.save_noted = lambda syms: None
+        self.noted = None
         self.tag_state = lambda tag: None         # bot.py: DB status of the trade with this tag (None = unknown tag)
 
     # ------------------------------------------------------------------ helpers
@@ -245,10 +248,14 @@ class Live:
                 self._alert(t, "err", f"⚠️ {t.get('coin')}: could not check the trade on Kraken ({type(e).__name__}). Retrying every minute. "
                                       + ("Its stop is on Kraken." if has_stop else "Its stop is NOT confirmed — please check Kraken."))
         mine = {t["sym"] for t in trades}
+        if self.noted is None: self.noted = set(self.load_noted())
+        before = set(self.noted)
         for sym, pos in P.items():
-            if sym not in mine and sym not in self.warned:
-                self.warned.add(sym)
+            if sym not in mine and sym not in self.noted:
+                self.noted.add(sym)
                 self.tg(f"ℹ️ Kraken shows a {pos.get('side')} position in {sym} that the bot did not open. The bot leaves it alone and won't trade that coin while it is open.")
+        self.noted &= set(P)                           # forget it once Kraken no longer shows it
+        if self.noted != before: self.save_noted(self.noted)
         # leftover bot orders that belong to no tracked trade
         tags = {t.get("tag") for t in trades}
         osyms = {o["symbol"] for o in O if cid_of(o).startswith(PREFIX)}

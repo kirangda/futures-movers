@@ -93,7 +93,7 @@ def trade(coin): r = bot.con.execute("SELECT * FROM trades WHERE coin=? ORDER BY
 def stops(sym): return [o for o in F.orders.values() if o["symbol"] == sym and o["orderType"] == "stp"]
 def reset():
     for d_ in (bot.LIVE.mem, bot.LIVE.alerted, bot.LIVE.fill_cache, bot.LIVE.flatread): d_.clear()
-    bot.LIVE.warned.clear(); bot.LIVE.last_fetch = 0
+    bot.LIVE.warned.clear(); bot.LIVE.last_fetch = 0; bot.LIVE.noted = None; bot.kv("noted", "")
     for a_ in ("order_status", "open_orders", "open_positions", "fills", "cancel_order", "send_order"): F.__dict__.pop(a_, None)
     bot.CLOSEALL.clear(); bot.kv("paused", "0"); F.__init__(); bot.LIVE.p = F; bot.con.execute("DELETE FROM trades"); bot.con.execute("DELETE FROM seen"); bot.PENDING.clear(); bot.SOFT.clear()
 A = iter(range(1000, 9999))
@@ -464,6 +464,10 @@ reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
 F.orders.clear(); F.px["PF_SOLUSD"] = dict(bid=110.0, ask=110.05, last=110.0); step()
 check("L3 price past the stop with no stop: closed at market at once (not waiting 5 min)", "PF_SOLUSD" not in F.pos)
+
+reset(); F.pos["PF_ETHUSD"] = dict(symbol="PF_ETHUSD", side="long", size=1, price=2000); n0 = len(MSG); step()
+bot.LIVE.noted = None; step()                                  # simulated restart: memory lost, kv kept
+check("M1 'position the bot did not open' note sent once, not again after a restart", sum("did not open" in m for m in MSG[n0:]) == 1)
 
 print("--- API formatting and signing")
 sent = []

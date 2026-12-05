@@ -62,6 +62,8 @@ if MODE == "live":
             r = con.execute("SELECT status FROM trades WHERE tag=?", (tag,)).fetchone()
         return r[0] if r else None
     LIVE.tag_state = _tag_state
+    LIVE.load_noted = lambda: {x for x in (kv("noted") or "").split(",") if x}
+    LIVE.save_noted = lambda syms: kv("noted", ",".join(sorted(syms)))
     LIVE.mark_sent = lambda t, size: update_trade(t, exit_reason="sent", req_size=size)
 
 
