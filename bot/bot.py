@@ -385,7 +385,9 @@ def commands():
                 elif c == "/resolve":
                     if MODE != "live": tg("/resolve only applies in live mode.")
                     elif len(w) < 2: tg("Send /resolve COIN (e.g. /resolve SOL) after you checked and fixed that coin on Kraken.")
-                    else: kv("resolve", w[1].upper()); tg(f"OK, resolving {w[1].upper()} within a minute.")
+                    else:
+                        kv("resolve_" + w[1].upper(), "force" if len(w) > 2 and w[2].lower() == "force" else "1")
+                        tg(f"OK, checking {w[1].upper()} within a minute.")
                 elif c == "/closeall":
                     if MODE != "live": tg("/closeall only applies in live mode.")
                     elif len(w) > 1 and w[1].lower() == "yes":
@@ -425,13 +427,13 @@ def balance_text():
 
 def live_step():
     """Emergency close first (it must work even if something else fails), then the per-trade check against Kraken."""
-    rc = kv("resolve")
-    if rc:
-        kv("resolve", "")
+    with LOCK: req = [(r_[0][8:], r_[1]) for r_ in con.execute("SELECT k, v FROM kv WHERE k LIKE 'resolve_%' AND v!=''")]
+    for rc, how in req:                                          # one request per coin (several can wait at once)
+        kv("resolve_" + rc, "")
         T_ = [t for t in open_trades() if t.get("mode") == "live" and t["coin"].upper() == rc]
         if not T_: tg(f"/resolve: no open bot trade on {rc}.")
         for t in T_:
-            try: LIVE.resolve(t, int(time.time()), close); tg(f"✅ {rc}: the bot's orders for this trade are cancelled and the trade is closed in the bot. Check Kraken shows what you expect.")
+            try: tg(LIVE.resolve(t, int(time.time()), close, force=(how == "force")))
             except Exception as e: tg(f"⚠️ /resolve {rc} failed ({type(e).__name__}); try again in a minute.")
     if CLOSEALL.is_set():
         try: LIVE.close_all([t for t in open_trades() if t.get("mode") == "live"], update_trade)

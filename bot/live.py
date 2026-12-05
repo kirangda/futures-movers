@@ -136,6 +136,8 @@ class Live:
         st = self._st(r)
         if st.get("status") in ("invalidPrice", "invalidSize") and not _retry:      # tick/size step may have changed
             kraken._INS["t"] = 0; return self._protect(t, which, size, True)
+        if st.get("status") in ("tooManyOrders", "makerProtectionOrderLimitExceeded", "editAlreadyHeld") and not _retry:
+            time.sleep(2); return self._protect(t, which, size, True)                 # temporary: try once more
         if st.get("status") in ("placed", "partiallyFilled", "filled") and st.get("order_id"): return st["order_id"]
         self.log("protective order rejected", t["sym"], which, st.get("status"))
         return None
@@ -161,7 +163,8 @@ class Live:
 
     def _needs_you(self, t, update_cb, why):
         update_cb(t, status="needs_you"); t["status"] = "needs_you"
-        self.tg(f"🚨 {t['coin']}: {why}\nThe bot stops acting on this trade: its stop/target stay on Kraken, nothing else is sent. "
+        has = "its stop/target stay on Kraken" if t.get("stop_id") else "⚠️ it has NO stop on Kraken"
+        self.tg(f"🚨 {t['coin']}: {why}\nThe bot stops acting on this trade ({has}); nothing else is sent. "
                 f"Please check {t['sym']} on Kraken, fix it there, then send /resolve {t['coin']}.")
 
     # ------------------------------------------------------------------ entry
@@ -231,7 +234,8 @@ class Live:
     def reconcile(self, trades, now, close_cb, update_cb):
         O = self.p.open_orders()                       # orders first, then positions (a stop filling in between is then seen as flat)
         P = {p["symbol"]: p for p in self.p.open_positions()}
-        ctx = dict(O=O, OID={o["order_id"]: o for o in O}, P=P, fills=None, prune=True,
+        self.readings = getattr(self, "readings", 0) + 1
+        ctx = dict(n=self.readings, O=O, OID={o["order_id"]: o for o in O}, P=P, fills=None, prune=True,
                    since=min([t["opened"] for t in trades], default=now) - 60)
         for t in trades:
             try: self._one(t, now, ctx, close_cb, update_cb)
@@ -308,7 +312,7 @@ class Live:
     def _one(self, t, now, ctx, close_cb, update_cb):
         m = self.m(t); d = 1 if t["side"] == "LONG" else -1
         pos = ctx["P"].get(t["sym"])
-        m["gone"] = 0 if pos else m["gone"] + 1
+        if m.get("seen") != ctx.get("n"): m["seen"] = ctx.get("n"); m["gone"] = 0 if pos else m["gone"] + 1   # once per reading
         if t.get("status") == "needs_you": return self._waiting(t, now, ctx, close_cb, m)
         if pos and pos.get("side") != ("long" if d == 1 else "short"):
             return self._needs_you(t, update_cb, f"Kraken shows the opposite side ({pos.get('side')} {pos.get('size')}) in {t['sym']}.")
@@ -319,7 +323,7 @@ class Live:
         orig = t.get("orig_size") or t.get("size") or 0
         if ok and E:
             n = dsum(f["size"] for f in E)
-            if abs(n - orig) > TOL or t.get("exit_reason") == "provisional":       # Kraken's entry fills are the truth
+            if n > orig + TOL or (t.get("exit_reason") == "provisional" and n >= (t.get("size") or 0) - TOL):   # only grows: a partial view never shrinks it
                 orig = n; px = vwap(E)
                 update_cb(t, orig_size=n, entry=px, exit_reason=None); t.update(orig_size=n, entry=px, exit_reason=None)
         if ok and foreign:
@@ -363,7 +367,7 @@ class Live:
             if not full(n, eff):
                 self._alert(t, "timeexit", f"⏱ {t['coin']}: time limit — closed {n:g} of {eff:g} so far; the rest is retried every minute (stop stays on Kraken).", every=600)
             return
-        self._target(t, eff, now, ctx, update_cb, m)
+        if t.get("exit_reason") != "closed": self._target(t, eff, now, ctx, update_cb, m)   # closing: no new target
 
     def _beyond_stop(self, t):
         """True if the price is already at/through the stop level (a new stop would fire at once)."""
@@ -394,15 +398,12 @@ class Live:
         if s in ALIVE: return True                                  # active on Kraken, just not listed this time
         if X and t.get("stop_id") and any(f.get("order_id") == t["stop_id"] for f in X): s = "CANCELLED"   # it executed (maybe partly)
         was = m["listed"]; m["listed"] = False
+        if self._beyond_stop(t): return self._close_now(t, eff, update_cb, "pastStop",
+                                                        f"price is past the stop level, closing the bot's share at market")
         if s not in GONE and not was and now - m["placed"] < 300:   # can't tell: at most one new stop per 5 minutes
             self._alert(t, "stopwait", f"⚠️ {t['coin']}: the stop is not visible on Kraken; a new one was tried less than 5 minutes ago. Waiting before placing another. Please check Kraken.", every=900)
             return True
         m["placed"] = now
-        if self._beyond_stop(t):                                    # stop level already passed: close the bot's share now
-            n, px = self._flatten(t, eff, "y")
-            if t.get("exit_reason") != "closed": update_cb(t, exit_reason="closed"); t["exit_reason"] = "closed"
-            self._alert(t, "pastStop", f"🚨 {t['coin']}: price is past the stop level, closing the bot's {eff:g} at market ({n:g} filled). Retrying every minute until flat.", every=600)
-            return False
         try: sid = self._protect(t, "s", eff)
         except Exception as e:                                      # answer lost: it may be on Kraken -> found by tag next minute
             self.log("stop placement error", e)
@@ -412,9 +413,19 @@ class Live:
             update_cb(t, stop_id=sid); t["stop_id"] = sid
             self._alert(t, "stopre", f"🔁 {t['coin']}: stop order placed on Kraken again.", every=600)
             return True
-        n, px = self._flatten(t, eff, "y")                          # Kraken refused the stop: close the bot's share
+        return self._close_now(t, eff, update_cb, "nostop", "Kraken refused the stop, closing the bot's share at market")
+
+    def _close_now(self, t, eff, update_cb, kind, why):
+        """No stop possible: close the bot's share at market, up to 3 tries now (Kraken's 1% band can fill partly),
+        then again every minute until flat."""
+        done = 0.0
+        for i in range(3):
+            n, px = self._flatten(t, float(_dec(eff) - _dec(done)), "y")
+            done = dsum([done, n])
+            if full(done, eff) or not n: break
+            time.sleep(1)
         if t.get("exit_reason") != "closed": update_cb(t, exit_reason="closed"); t["exit_reason"] = "closed"
-        self._alert(t, "nostop", f"🚨 {t['coin']}: Kraken refused the stop, closing the bot's {eff:g} at market ({n:g} filled). Retrying every minute until flat.", every=600)
+        self._alert(t, kind, f"🚨 {t['coin']}: {why} ({done:g} of {eff:g} filled). Retrying every minute until flat.", every=600)
         return False
 
     def _target(self, t, eff, now, ctx, update_cb, m):
@@ -467,7 +478,7 @@ class Live:
             return self._one(t, now, ctx, close_cb, update_cb)
         if not ok or now - t["opened"] < 900 or m["gone"] < 3: return    # positions and fills can lag: never void early
         try: s = self.p.order_status(cli_ord_id=t.get("cid"))
-        except Exception: return
+        except Exception: s = None                          # an immediate-or-cancel order can't be alive after 15 min
         if s in ALIVE: return
         update_cb(t, status="void"); self.mem.pop(t["id"], None)
         if sent: self.tg(f"ℹ️ {t['coin']}: no position, fill or open order on Kraken after 15 minutes, so the entry did not happen. Slot freed.")
@@ -513,16 +524,31 @@ class Live:
         ids |= {t.get("stop_id"), t.get("tp_id")} - {None}
         for oid in ids: self._cancel(oid)
 
-    def resolve(self, t, now, close_cb):
-        """/resolve: the user checked Kraken. Cancel the trade's orders and record it closed with what the fills show
-        (or an estimate at the current price)."""
+    def resolve(self, t, now, close_cb, force=False):
+        """/resolve: the user checked Kraken. Only for 'needs you' / unconfirmed trades. Refused while Kraken still holds
+        the market (unless forced, because the bot's stop would be removed). Cancels the trade's orders and records it
+        closed: exits the fills show at their price, any rest estimated at the current price. Returns a message."""
+        if t.get("status") not in ("needs_you", "opening") and not force:
+            return f"{t['coin']} is a normal open trade managed by the bot; /resolve is only for trades marked NEEDS YOU."
+        held = any(p["symbol"] == t["sym"] for p in self.p.open_positions())
+        if held and not force:
+            return (f"Kraken still shows a position in {t['sym']}. /resolve would remove the bot's stop and leave it open WITHOUT a stop. "
+                    f"Close or fix it on Kraken first, or send /resolve {t['coin']} force if you really want that.")
         X = None
         try: X = self._attribute(t, dict(fills=None, since=t["opened"] - 60))[1]
         except Exception: pass
         self.cancel_all(t); self.mem.pop(t["id"], None)
         orig = t.get("orig_size") or t.get("size") or 0
         n = dsum(f["size"] for f in X) if X else 0
-        close_cb(t, "closed", vwap(X) if X and full(n, orig) else None, now, orig)
+        px = vwap(X) if X else None
+        if X and not full(n, orig):                                 # rest valued at the current price
+            try: cur = float((kraken.tickers().get(t["sym"]) or {}).get("last") or 0)
+            except Exception: cur = 0
+            if cur: px = float((_dec(px) * _dec(n) + _dec(cur) * (_dec(orig) - _dec(n))) / _dec(orig))
+            else: px = None
+        close_cb(t, "closed", px, now, orig)
+        return (f"✅ {t['coin']}: the bot's orders for this trade are cancelled and it is closed in the bot"
+                + (". ⚠️ The position on Kraken is still open and has NO stop now." if held else ". Check Kraken shows what you expect."))
 
     def close_all(self, trades, update_cb):
         """Emergency: cancel targets, close the bot's share of every open trade at market (stops stay until flat).
@@ -544,7 +570,9 @@ class Live:
                 eff = min(float(pos["size"]), share, t.get("size") or share)
                 if eff <= TOL: continue
                 n, px = self._flatten(t, eff, "c")
-                if not full(n, eff): flat = False
+                if not full(n, eff):
+                    flat = False
+                    self._alert(t, "ca", f"⚠️ Close-all: {t['coin']} closed {n:g} of {eff:g} this minute; retrying every minute. Check Kraken if this persists.", every=600)
             except Exception as e:
                 flat = False; self.log("closeall error", t.get("coin"), e)
         return flat
