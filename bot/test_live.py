@@ -92,6 +92,7 @@ def trade(coin): r = bot.con.execute("SELECT * FROM trades WHERE coin=? ORDER BY
 def stops(sym): return [o for o in F.orders.values() if o["symbol"] == sym and o["orderType"] == "stp"]
 def reset():
     bot.LIVE.manual.clear()
+    for d_ in (bot.LIVE.placed, bot.LIVE.listed, bot.LIVE.gone, bot.LIVE.osfail, bot.LIVE.flat_since, bot.LIVE.alerted): d_.clear()
     for a_ in ("order_status", "open_orders", "open_positions", "fills", "cancel_order", "send_order"): F.__dict__.pop(a_, None)
     bot.CLOSEALL.clear(); bot.kv("paused", "0"); F.__init__(); bot.LIVE.p = F; bot.LIVE.gone.clear(); bot.LIVE.warned.clear(); bot.con.execute("DELETE FROM trades"); bot.con.execute("DELETE FROM seen"); bot.PENDING.clear(); bot.SOFT.clear()
 A = iter(range(1000, 9999))
@@ -103,7 +104,7 @@ t = trade("WIF"); e = [c for c in F.calls if c["orderType"] == "ioc"][0]; st = s
 check("entry: IOC sell capped at 0.1320 (signal −0.5%), client id stored before sending", e["side"] == "sell" and float(e["limitPrice"]) == 0.132 and e["cliOrdId"] == t["cid"])
 check("isolated 2x leverage set", F.lev.get("PF_WIFUSD") == 2)
 check(f"size 200 USD / 0.1330 = {t['size']:g}", t["size"] == 1503 and t["status"] == "open")
-check("stop: reduce-only buy stp 0.1423 (rounded up), trigger last", len(st) == 1 and float(st[0]["stopPrice"]) == 0.1423 and st[0]["reduceOnly"] and st[0]["triggerSignal"] == "last")
+check("stop: reduce-only buy stp 0.1423 (rounded up), trigger mark", len(st) == 1 and float(st[0]["stopPrice"]) == 0.1423 and st[0]["reduceOnly"] and st[0]["triggerSignal"] == "mark")
 check("target: reduce-only buy limit 0.1273", len(tp) == 1 and float(tp[0]["limitPrice"]) == 0.1273 and tp[0]["reduceOnly"])
 F.move("PF_WIFUSD", 0.1270); step(); t = trade("WIF")
 check("one reading without position does not close yet", t["status"] == "open")
@@ -319,7 +320,9 @@ check(f"B3 >100 fills with shared timestamps: exit still confirmed ({F.fill_call
 F.fill_calls = 0; step(n=5); check(f"B3 afterwards only 1 page per check ({F.fill_calls} calls in 5 min)", F.fill_calls <= 5)
 reset(); F.pos["PF_ETHUSD"] = dict(symbol="PF_ETHUSD", side="long", size=1, price=2000)
 F.orders["x"] = dict(order_id="x", symbol="PF_ETHUSD", orderType="stp", side="sell", size=1, stopPrice=1900, reduceOnly=True, cliOrdId="fm-77-s-1")
-step(); check("B minor: an old bot stop on YOUR position is cancelled (it could close your trade)", "x" not in F.orders and "PF_ETHUSD" in F.pos)
+n0 = len(MSG); step(); check("E1 a bot stop the database does not know is KEPT on a position, with a warning", "x" in F.orders and any("database does not know" in m for m in MSG[n0:]))
+bot.con.execute("INSERT INTO trades(id,key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode) VALUES(77,'k77','ETH','PF_ETHUSD','trend','trend','LONG',1,1,1,1,1,1,1,1,1,1,'target','live')")
+step(); check("B minor: an old stop of a FINISHED bot trade on your position is cancelled", "x" not in F.orders and "PF_ETHUSD" in F.pos)
 
 
 print("--- review A (fault injection)")
@@ -370,6 +373,27 @@ reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
 so = stops("PF_SOLUSD")[0]; so["size"] = so["size"] / 2; step()
 check("A4 a stop smaller than the position is replaced by a full-size one", [o["size"] for o in stops("PF_SOLUSD")] == [trade("SOL")["size"]])
+
+
+print("--- 3 parallel reviews (C, D, E)")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+step(); sid = trade("SOL")["stop_id"]; F.orders.pop(sid); so = F.order_status; F.order_status = lambda order_id=None, cli_ord_id=None: None
+bot.LIVE.placed[trade("SOL")["id"]] = CLOCK["t"]           # a stop was placed recently (throttle would apply)
+step(); F.__dict__.pop("order_status", None)
+check("C2 a listed stop that disappears (consumed/partly filled) is re-placed the next minute, no 5-min wait", len(stops("PF_SOLUSD")) == 1)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+tr = trade("SOL"); sz = tr["size"]
+F._fill("PF_SOLUSD", "sell", sz, 112.5, tr["stop_id"], f"fm-{tr['id']}-s-1", "taker"); F.orders.clear()      # stopped while the bot was down
+F.pos["PF_SOLUSD"] = dict(symbol="PF_SOLUSD", side="long", size=sz * 0.5, price=111.0)      # meanwhile YOU bought SOL
+step(n=3)
+check("E2 a stop-out while down is recorded; your new SOL position is not taken over", trade("SOL")["status"] == "stopped" and not stops("PF_SOLUSD") and F.pos["PF_SOLUSD"]["size"] == sz * 0.5)
+reset(); F.pos["PF_SOLUSD"] = dict(symbol="PF_SOLUSD", side="short", size=0.47, price=106.0)
+bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode,cid) VALUES('k39','SOL','PF_SOLUSD','trendS','trendS','SHORT',106,106,100,130,150,100,2,?,?,?,'opening','live','fmnotsent')", (int(CLOCK["t"]), int(CLOCK["t"]) + 9999, int(CLOCK["t"])))
+step(n=2)
+check("Fuzz 700: an entry recorded but never sent (crash) never adopts your existing position", trade("SOL")["status"] == "void" and not F.orders and F.pos["PF_SOLUSD"]["size"] == 0.47)
+check("E3 single-instance lock + Berlin time check in main()", "fcntl.flock" in open(bot.__file__).read() and "tm_gmtoff" in open(bot.__file__).read())
 
 print("--- API formatting and signing")
 sent = []

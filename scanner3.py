@@ -670,15 +670,15 @@ def analyse(src, sym, base, meta):
 
 def run():
     src = "kraken"
-    top = universe(src)
+    top = universe(src); err = []
     def one(r):
         try: return analyse(src, r.sym, r.base, dict(chg=r.chg, vol=r.vol, funding=r.funding, vrank=float(r.vrank), spread=getattr(r, "spread", None), cat=getattr(r, "cat", None)))
-        except Exception as e: print("skip", r.sym, e, file=sys.stderr)
+        except Exception as e: err.append(r.sym); print("skip", r.sym, e, file=sys.stderr)
     with ThreadPoolExecutor(max_workers=6) as ex:
         res = [a for a in ex.map(one, list(top.itertuples())) if a]
     pri = lambda a: RANK.get((a.get("primary") or {}).get("state"), 9) if (a.get("primary") or {}).get("state") in ("enter", "touched") else 9
     res.sort(key=lambda a: (pri(a), -a["chg"]))          # active setups first, then by 24h change
-    return dict(ts=int(time.time()), src=src, lev=LEV, capital=CAPITAL, tp=TP, results=res)
+    return dict(ts=int(time.time()), src=src, lev=LEV, capital=CAPITAL, tp=TP, results=res, universe=len(top), errors=len(err))
 
 
 def clean(o):

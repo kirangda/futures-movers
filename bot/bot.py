@@ -57,6 +57,12 @@ LIVE = None
 if MODE == "live":
     import live
     LIVE = live.Live(kraken.Private(KEY, SECRET), lambda *a: log(*a), lambda m: tg(m), MAX_SLIP)
+    def _is_closed(tid):
+        with LOCK:
+            r = con.execute("SELECT status FROM trades WHERE id=?", (tid,)).fetchone()
+        return bool(r) and r[0] not in ("open", "opening")
+    LIVE.is_closed = _is_closed
+    LIVE.mark_sent = lambda t: update_trade(t, exit_reason="sent")
 
 
 def kv(k, v=None):
@@ -90,16 +96,18 @@ def tg(text):
 def sender():
     while True:
         text = OUTBOX.get()
-        for a in range(4):
+        a = 0
+        while True:                                          # an alert is never dropped during a Telegram/network outage
             try:
                 r = requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
                                   json={"chat_id": TG_CHAT, "text": text, "disable_web_page_preview": True}, timeout=(5, 15))
                 if r.status_code == 200: break
                 log("telegram send failed", r.status_code, safe(r.text[:150]))
+                if r.status_code == 400: break               # message itself invalid: retrying can't help
                 if r.status_code == 429: time.sleep(int((r.json().get("parameters") or {}).get("retry_after", 5)))
             except Exception as e:
                 log("telegram send failed", type(e).__name__, safe(e)[:150])
-            time.sleep(3 * (a + 1))
+            a += 1; time.sleep(min(60, 3 * a))
 
 
 def eur(x): return f"{x:+,.2f} {CUR}"
@@ -201,6 +209,7 @@ def candidates(scan):
 
 
 def skip(key, why, r, z, notify=True):
+    PENDING.pop(key, None)
     with LOCK: con.execute("INSERT OR IGNORE INTO seen VALUES(?,?,?)", (key, int(time.time()), why))
     if notify: tg(f"⏭ {r['base']} {z['name']} {z.get('side', '').lower()} skipped: {why}")
 
@@ -228,6 +237,8 @@ def open_entries(scan, T):
         try: _try_entry(r, z, T)
         except Exception as e:
             log("entry check failed", r.get("base"), z.get("kind"), safe(e)); traceback.print_exc()
+            k = f"err|{r.get('base')}|{z.get('kind')}|{z.get('at_close') or z.get('entry')}"
+            if k not in SOFT: SOFT.add(k); tg(f"⚠️ {r.get('base')} {z.get('name')}: entry check failed ({type(e).__name__}: {safe(e)[:120]}). Not traded; please tell Claude/check the log.")
 
 
 def _try_entry(r, z, T):
@@ -239,7 +250,8 @@ def _try_entry(r, z, T):
     if z.get("warn"): skip(key, "⚠ " + "; ".join(z["warn"]), r, z, notify=False); return
     if kv("paused") == "1": skip(key, "bot is paused (/resume to restart)", r, z); return
     op = open_trades()
-    held = [dict(kind=k2, coin=c2) for k_, (k2, c2) in PENDING.items() if k_ != key]   # places held by waiting signals
+    with LOCK: rows = {r_[0] for r_ in con.execute("SELECT key FROM trades WHERE status IN ('open','opening')")}
+    held = [dict(kind=k2, coin=c2) for k_, (k2, c2) in PENDING.items() if k_ != key and k_ not in rows]   # places held by waiting signals
     op_all = op + held
     if len(op_all) >= SLOTS: skip(key, f"already {SLOTS} trades open", r, z); return
     if any(o["coin"] == r["base"] for o in op_all): skip(key, "already a trade on this coin", r, z); return
@@ -273,6 +285,7 @@ def _try_entry(r, z, T):
             t["id"] = con.execute("SELECT id FROM trades WHERE key=?", (key,)).fetchone()[0]
         try: res, info = LIVE.open(t, sig, float(tk.get("bid") or 0), float(tk.get("ask") or 0), MARGIN, LEV, free)
         except Exception as e:                                    # result unknown: the row stays 'opening' and reconcile decides
+            PENDING.pop(key, None)
             tg(f"⏳ {r['base']}: entry order sent but Kraken's answer was lost ({type(e).__name__}). Confirming from Kraken within 3 minutes; if nothing was filled, the signal is retried.")
             return
         if res == "pending":                                      # keep the 'opening' row: reconcile confirms it from Kraken
@@ -290,7 +303,7 @@ def _try_entry(r, z, T):
             else: skip(key, info, r, z)
             return
         fill = info["entry"]; tp_pct = abs(tp / fill - 1); st_pct = abs(stop / fill - 1)
-        update_trade(t, status="open", entry=fill, size=info["size"], orig_size=info.get("orig_size", info["size"]), stop_id=info["stop_id"], tp_id=info["tp_id"], liq=fill * (1 - d * LIQ))
+        update_trade(t, status="open", entry=fill, size=info["size"], orig_size=info.get("orig_size", info["size"]), stop_id=info["stop_id"], tp_id=info["tp_id"], liq=fill * (1 - d * LIQ), exit_reason=None)
         t.update(entry=fill, size=info["size"])
     PENDING.pop(key, None)
     with LOCK:
@@ -314,7 +327,7 @@ def status_text(T=None):
         lines.append(f"• {t['coin']} {t['side'].lower()} ({t['name']}) entry {fmt(t['entry'])} now {fmt(px)} → {eur(unrealized(t, px))}")
     mid = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))      # today 00:00 (Berlin)
     with LOCK:
-        n = con.execute("SELECT COUNT(*), COALESCE(SUM(pnl>0),0) FROM trades WHERE status NOT IN ('open','opening','void')").fetchone()
+        n = con.execute("SELECT COUNT(*), COALESCE(SUM(pnl>0),0) FROM trades WHERE status NOT IN ('open','opening','void') AND mode=?", (MODE,)).fetchone()
     acct = (f"Live: closed P&L {eur(realized())} (wallet: /balance)" if MODE == "live" else f"Account {equity():,.2f} € (start {START:,.0f} €, total {eur(realized())})")
     return (f"Mode: {MODE}{' · PAUSED' if kv('paused') == '1' else ''}\n{acct}\n"
             f"Today {eur(realized(int(mid)))} · closed trades {n[0]} (won {n[1]})\nOpen {len(op)}/{SLOTS}:\n" + ("\n".join(lines) or "• none"))
@@ -350,15 +363,18 @@ def commands():
                 if c == "/status": tg(status_text())
                 elif c == "/pause": kv("paused", "1"); tg("⏸ Paused: no new trades. Open trades keep their target/stop/time limit. /resume to restart.")
                 elif c == "/resume" and CLOSEALL.is_set(): tg("Close-all is still running; /resume works once it reports done.")
+                elif c == "/resume" and kv("paused") != "1": tg("Not paused: the bot is already trading.")
                 elif c == "/resume":
-                    today = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
-                    kv("guard_base", realized(int(today))); kv("guard_base_day", time.strftime("%Y-%m-%d")); kv("paused", "0"); tg("▶️ Resumed: new signals will be traded again.")
+                    if kv("guard_day") == time.strftime("%Y-%m-%d"):          # paused by the daily brake today: allow another limit
+                        today = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+                        kv("guard_base", realized(int(today))); kv("guard_base_day", time.strftime("%Y-%m-%d")); kv("guard_day", "")
+                    kv("paused", "0"); tg("▶️ Resumed: new signals will be traded again.")
                 elif c == "/balance": tg(balance_text())
                 elif c == "/trades": tg(trades_text())
                 elif c == "/closeall":
                     if MODE != "live": tg("/closeall only applies in live mode.")
                     elif len(w) > 1 and w[1].lower() == "yes":
-                        kv("paused", "1"); kv("closeall", "1"); tg("🚨 Closing all bot positions at market and pausing new trades…")
+                        kv("paused", "1"); kv("closeall", "1"); kv("ca_flat", 0); tg("🚨 Closing all bot positions at market and pausing new trades…")
                         CLOSEALL.set()
                     else: tg("This closes ALL bot positions at market price and pauses the bot. To confirm send: /closeall yes")
                 elif c in ("/help", "/start"): tg("Commands:\n/status – account and open trades\n/pause – stop new trades\n/resume – trade again\n/trades – totals per strategy + last 10 trades\n/balance – Kraken futures wallet\n/closeall – (live only) close everything at market")
@@ -407,10 +423,10 @@ def live_step():
             n = int(kv("ca_flat") or 0) + 1 if held is not None and not any(t["sym"] in held for t in lt) else 0
             kv("ca_flat", n)
             if n >= 10:
-                CLOSEALL.clear(); kv("closeall", "0")
+                CLOSEALL.clear(); kv("closeall", "0"); kv("ca_flat", 0)
                 tg("⚠️ Close-all: Kraken shows none of the bot's positions for 10 minutes, but some exits could not be confirmed from fills. Please check Kraken; the bot stays paused (/resume works now).")
         if CLOSEALL.is_set() and not lt:                               # done only when Kraken confirmed every exit
-            CLOSEALL.clear(); kv("closeall", "0"); tg("✅ Close-all done: Kraken confirms every bot position is closed. The bot stays paused; /resume to trade again.")
+            CLOSEALL.clear(); kv("closeall", "0"); kv("ca_flat", 0); tg("✅ Close-all done: Kraken confirms every bot position is closed. The bot stays paused; /resume to trade again.")
     except Exception as e:
         n = int(kv("rec_fail") or 0) + 1; kv("rec_fail", n); log("reconcile failed", type(e).__name__, safe(e)[:200])
         if n == 5: tg(f"⚠️ Bot: could not read positions/orders from Kraken for 5 minutes ({type(e).__name__}). Stops already on Kraken stay active, but a trade whose stop was not yet confirmed may be unprotected — please check Kraken. Retrying.")
@@ -434,6 +450,14 @@ def daily_report():
 # ---------------------------------------------------------------- main
 def main():
     os.environ["TZ"] = "Europe/Berlin"; time.tzset()
+    if time.localtime().tm_gmtoff not in (3600, 7200):
+        print("Berlin time zone data missing (install tzdata); refusing to run on the wrong clock."); sys.exit(1)
+    import fcntl
+    global _LOCKF
+    _LOCKF = open(DB + ".lock", "w")
+    try: fcntl.flock(_LOCKF, fcntl.LOCK_EX | fcntl.LOCK_NB)        # only ONE bot may run on this database
+    except OSError:
+        print("Another bot process is already running on this database; exiting."); sys.exit(1)
     if MODE not in ("paper", "live"):
         print("MODE must be paper or live."); sys.exit(1)
     if MODE == "live" and LEV > 3:
@@ -445,6 +469,12 @@ def main():
            f"daily loss pause at −{DAILY_STOP:,.0f} USD\n{balance_text()}\nSend /help for commands, /closeall yes to close everything.")
     else:
         tg(f"🤖 Bot started ({MODE} mode). Account {equity():,.2f} € · {MARGIN:.0f} € x{LEV:g} per trade · max {SLOTS} open\n{balance_text()}\nSend /help for commands.")
+    other = "paper" if MODE == "live" else "live"
+    with LOCK: n_other = con.execute("SELECT COUNT(*) FROM trades WHERE status IN ('open','opening') AND mode=?", (other,)).fetchone()[0]
+    if n_other and other == "live":
+        tg(f"🚨 {n_other} LIVE trade(s) are still open but the bot now runs in {MODE} mode: they are NOT managed (no time exit, no stop repair). Their stop/target on Kraken stay. Switch back to live or close them on Kraken.")
+    elif n_other: tg(f"ℹ️ {n_other} {other} trade(s) from before are left as they are; {MODE} mode does not manage them.")
+    if kv("paused") == "1": tg("⏸ Note: the bot is PAUSED (no new trades). Send /resume to trade again.")
     kv("heartbeat", int(time.time()))                       # the first scan after a restart can take ~1 minute
     if MODE == "live" and kv("closeall") == "1":
         CLOSEALL.set(); tg("🚨 Close-all was still running before the restart — continuing.")
@@ -461,6 +491,11 @@ def main():
             scan = scanner3.run()
             open_entries(scan, kraken.tickers())                # fresh bid/ask: the scan itself takes ~15 s
             kv("heartbeat", int(time.time()))
+            uni, errs = scan.get("universe", 0), scan.get("errors", 0)
+            low = int(kv("scan_low") or 0) + 1 if (not uni or errs > 0.5 * uni) else 0; kv("scan_low", low)
+            if low == 10: tg(f"⚠️ Bot: the scan failed on {errs} of {uni} markets for 10 minutes in a row (analysis errors). Signals are being missed; check the log.")
+            if low == 0 and int(kv("scan_lowsent") or 0): kv("scan_lowsent", 0); tg("✅ Bot: scan covers all markets again.")
+            if low >= 10: kv("scan_lowsent", 1)
             daily_report()
             if fails >= 5: tg("✅ Scanning works again.")
             fails = 0
@@ -468,7 +503,7 @@ def main():
         except SystemExit: raise
         except Exception as e:
             fails += 1; log("loop error", type(e).__name__, safe(e)[:300])
-            if fails == 5: tg(f"⚠️ Bot: 5 failed scans in a row ({type(e).__name__}: {str(e)[:150]}). It keeps retrying.")
+            if fails == 5: tg(f"⚠️ Bot: 5 failed scans in a row ({type(e).__name__}: {safe(e)[:150]}). It keeps retrying.")
         time.sleep(max(5, EVERY - (time.time() - t0)))
 
 
