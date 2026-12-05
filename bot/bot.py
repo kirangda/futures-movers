@@ -37,7 +37,7 @@ CUR = "USD" if MODE == "live" else "€"
 
 COMBO = list(scanner3.COMBO)                   # priority order: fibS1d, trend, trendS, fibS4
 LIMITS = dict(scanner3.COMBO_LIMITS); SLOTS = scanner3.COMBO_SLOTS
-LIQ = 1 / LEV - 0.01
+LIQ = (1 / LEV - 0.01) if LEV > 0 else 0.0
 FEE_TAKER, FEE_MAKER, STOP_SLIP, FUND_DAY = 0.0005, 0.0002, 0.0005, 0.0003
 
 LOCK = threading.RLock()
@@ -103,11 +103,20 @@ def sender():
                                   json={"chat_id": TG_CHAT, "text": text, "disable_web_page_preview": True}, timeout=(5, 15))
                 if r.status_code == 200: break
                 log("telegram send failed", r.status_code, safe(r.text[:150]))
-                if r.status_code == 400: break               # message itself invalid: retrying can't help
+                if 400 <= r.status_code < 500 and r.status_code != 429: break   # refused for good (bad message, token, blocked)
                 if r.status_code == 429: time.sleep(int((r.json().get("parameters") or {}).get("retry_after", 5)))
             except Exception as e:
                 log("telegram send failed", type(e).__name__, safe(e)[:150])
             a += 1; time.sleep(min(60, 3 * a))
+
+
+def _flush_tg(timeout=20):
+    """Send what is queued right now (used before exiting at startup, when the sender thread isn't running yet)."""
+    end = time.time() + timeout
+    while not OUTBOX.empty() and time.time() < end and TG_TOKEN and TG_CHAT:
+        text = OUTBOX.get()
+        try: requests.post(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", json={"chat_id": TG_CHAT, "text": text}, timeout=(5, 10))
+        except Exception: pass
 
 
 def eur(x): return f"{x:+,.2f} {CUR}"
@@ -450,8 +459,8 @@ def daily_report():
 # ---------------------------------------------------------------- main
 def main():
     os.environ["TZ"] = "Europe/Berlin"; time.tzset()
-    if time.localtime().tm_gmtoff not in (3600, 7200):
-        print("Berlin time zone data missing (install tzdata); refusing to run on the wrong clock."); sys.exit(1)
+    if time.localtime().tm_gmtoff not in (3600, 7200):     # keep running (trades need no local time), but say so
+        tg("⚠️ Bot: the server has no Berlin time zone data (install tzdata: apt install tzdata). Daily report and daily loss limit use UTC days until then.")
     import fcntl
     global _LOCKF
     _LOCKF = open(DB + ".lock", "w")
@@ -460,10 +469,16 @@ def main():
         print("Another bot process is already running on this database; exiting."); sys.exit(1)
     if MODE not in ("paper", "live"):
         print("MODE must be paper or live."); sys.exit(1)
+    if not (LEV > 0 and MARGIN > 0 and DAILY_STOP > 0):
+        print("LEVERAGE, MARGIN and DAILY_LOSS_LIMIT must all be above 0."); sys.exit(1)
     if MODE == "live" and LEV > 3:
         print("LEVERAGE above 3 is refused in live mode: the 25% safety stop would sit beyond the liquidation price."); sys.exit(1)
     if MODE == "live" and not (KEY and SECRET):
         print("MODE=live needs KRAKEN_KEY and KRAKEN_SECRET."); sys.exit(1)
+    if MODE == "live":                                     # the key must really work before any trade
+        try: LIVE.p.wallet_usd(); LIVE.p.open_orders()
+        except Exception as e:
+            print("MODE=live: the Kraken key does not work:", safe(e)[:200]); tg(f"🚨 Bot NOT started: the Kraken key does not work in live mode ({safe(e)[:150]})."); _flush_tg(); sys.exit(1)
     if MODE == "live":
         tg(f"🤖⚠️ Bot started in LIVE mode: real orders on Kraken. {MARGIN:.0f} USD margin x{LEV:g} per trade · max {SLOTS} open · "
            f"daily loss pause at −{DAILY_STOP:,.0f} USD\n{balance_text()}\nSend /help for commands, /closeall yes to close everything.")

@@ -395,6 +395,24 @@ step(n=2)
 check("Fuzz 700: an entry recorded but never sent (crash) never adopts your existing position", trade("SOL")["status"] == "void" and not F.orders and F.pos["PF_SOLUSD"]["size"] == 0.47)
 check("E3 single-instance lock + Berlin time check in main()", "fcntl.flock" in open(bot.__file__).read() and "tm_gmtoff" in open(bot.__file__).read())
 
+print("--- review round 4 (F, G, H)")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+F._fill("PF_SOLUSD", "buy", 5.0, 150, "u1", None, "taker"); step(); F._fill("PF_SOLUSD", "sell", 2.0, 151, "u2", None, "taker"); step(n=2)
+check("H1 you sell part of YOUR own SOL: the bot's trade stays open with its stop", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); tr = trade("SOL")
+F._fill("PF_SOLUSD", "buy", 1.0, 150, "u1", None, "taker"); step()
+F._fill("PF_SOLUSD", "sell", 1.0, 153, tr["tp_id"], f"fm-{tr['id']}-t-1", "maker"); F.orders[tr["tp_id"]]["size"] = 0.33; step(n=7)
+check("H2 after a partial target the bot's stop shrinks to its own 0.33 (never your 1.0)", [o["size"] for o in stops("PF_SOLUSD")] == [0.33])
+CLOCK["t"] += 5 * 86400; step(n=3)
+check("H2 time exit closes only the bot's 0.33; your 1.0 stays", abs(F.pos["PF_SOLUSD"]["size"] - 1.0) < 1e-9 and trade("SOL")["status"] != "open")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+F.orders.clear(); CLOCK["t"] += 5 * 86400
+F.fills = lambda last=None: (_ for _ in ()).throw(ConnectionError("fills down")); step(n=3); F.__dict__.pop("fills", None)
+check("F-A trade history down: stop repair + time exit still happen", "PF_SOLUSD" not in F.pos)
+
 print("--- API formatting and signing")
 sent = []
 class R:
