@@ -10,6 +10,7 @@ INS = {"PF_WIFUSD": dict(symbol="PF_WIFUSD", tickSize=0.0001, contractValueTrade
        "PF_SOLUSD": dict(symbol="PF_SOLUSD", tickSize=0.01, contractValueTradePrecision=2, tradeable=True),
        "PF_ETHUSD": dict(symbol="PF_ETHUSD", tickSize=0.1, contractValueTradePrecision=3, tradeable=True)}
 kraken.instruments = lambda: INS
+kraken.tickers = lambda: {s_: dict(last=p["last"], markPrice=p["last"], bid=p["bid"], ask=p["ask"]) for s_, p in F.px.items()}   # the simulated market, never the real API
 CLOCK = {"t": 1_800_000_000.0}
 iso = lambda ts: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(ts)) + f".{int(round((ts % 1) * 1000)):03d}Z"
 class Fake:
@@ -91,10 +92,10 @@ def step(dt=60, n=1):
 def trade(coin): r = bot.con.execute("SELECT * FROM trades WHERE coin=? ORDER BY id DESC", (coin,)).fetchone(); return dict(r) if r else None
 def stops(sym): return [o for o in F.orders.values() if o["symbol"] == sym and o["orderType"] == "stp"]
 def reset():
-    bot.LIVE.manual.clear()
-    for d_ in (bot.LIVE.placed, bot.LIVE.listed, bot.LIVE.gone, bot.LIVE.osfail, bot.LIVE.flat_since, bot.LIVE.alerted): d_.clear()
+    for d_ in (bot.LIVE.mem, bot.LIVE.alerted, bot.LIVE.fill_cache, bot.LIVE.flatread): d_.clear()
+    bot.LIVE.warned.clear(); bot.LIVE.last_fetch = 0
     for a_ in ("order_status", "open_orders", "open_positions", "fills", "cancel_order", "send_order"): F.__dict__.pop(a_, None)
-    bot.CLOSEALL.clear(); bot.kv("paused", "0"); F.__init__(); bot.LIVE.p = F; bot.LIVE.gone.clear(); bot.LIVE.warned.clear(); bot.con.execute("DELETE FROM trades"); bot.con.execute("DELETE FROM seen"); bot.PENDING.clear(); bot.SOFT.clear()
+    bot.CLOSEALL.clear(); bot.kv("paused", "0"); F.__init__(); bot.LIVE.p = F; bot.con.execute("DELETE FROM trades"); bot.con.execute("DELETE FROM seen"); bot.PENDING.clear(); bot.SOFT.clear()
 A = iter(range(1000, 9999))
 
 print("--- normal operation")
@@ -180,8 +181,8 @@ t = trade("SOL"); check(f"I6 entry + stop while the bot was down: real loss reco
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0); F.raise_for = lambda o: o["orderType"] == "ioc"
 try: bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
 except Exception: pass
-F.raise_for = None; step(n=4)
-check("timeout before Kraken got the order: 'opening' becomes void, slot freed", trade("SOL")["status"] == "void" and bot.open_trades() == [])
+F.raise_for = None; step(n=4); s4 = trade("SOL")["status"]; step(n=13)
+check("timeout before Kraken got the order: kept 15 min (fills may lag), then void, slot freed", s4 == "opening" and trade("SOL")["status"] == "void" and bot.open_trades() == [])
 reset(); F.px["PF_PEPEUSD"] = dict(bid=0.00001000, ask=0.00001001, last=0.00001); F.reject_stop = True
 bot.open_entries(sig("PEPE", "PF_PEPEUSD", "trend", "LONG", 0.00001, 0.0000102, 0.0000075, next(A)), T("PF_PEPEUSD"))
 check("stop rejected + full emergency close → no position, round trip recorded as closed", "PF_PEPEUSD" not in F.pos and trade("PEPE")["status"] == "closed")
@@ -251,12 +252,12 @@ F.px["PF_SOLUSD"] = dict(bid=200.00, ask=200.05, last=200.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 200.0, 204.0, 150.0, next(A)), T("PF_SOLUSD"))
 st = stops("PF_SOLUSD"); new = trade("SOL")
 check("I1 new trade: leftover stop of the old trade cancelled, own stop at 150 for the new size", new["id"] != old["id"] and len(st) == 1 and float(st[0]["stopPrice"]) == 150.0 and st[0]["size"] == new["size"])
-step(n=2); check("I1 only the new trade's own orders are adopted", trade("SOL")["stop_id"] == stops("PF_SOLUSD")[0]["order_id"] and str(stops("PF_SOLUSD")[0]["cliOrdId"]).startswith(f"fm-{new['id']}-s-"))
+step(n=2); check("I1 only the new trade's own orders are adopted", trade("SOL")["stop_id"] == stops("PF_SOLUSD")[0]["order_id"] and str(stops("PF_SOLUSD")[0]["cliOrdId"]).startswith(f"fm-{new['tag']}-s-"))
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0); F.raise_for = lambda o: o["orderType"] == "ioc"
 s9 = sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)); n0 = len(MSG)
 bot.open_entries(s9, T("PF_SOLUSD")); F.raise_for = None
 check("I2 lost answer: user told 'confirming', row kept", trade("SOL")["status"] == "opening" and any("answer was lost" in m for m in MSG[n0:]))
-for _ in range(4): step(); bot.open_entries(s9, T("PF_SOLUSD"))
+for _ in range(17): step(); bot.open_entries(s9, T("PF_SOLUSD"))
 check("I2 no misleading 'skipped' message; after void the signal is retried and entered", not any("skipped: already a trade on this coin" in m for m in MSG[n0:]) and trade("SOL")["status"] == "open")
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
@@ -269,7 +270,7 @@ check("I3 public price feed down: live check still runs, stop re-placed", len(st
 bot.kv("closeall", "1"); bot.CLOSEALL.clear(); src = open(bot.__file__).read()
 check("I4 close-all is stored and restored after a restart", 'if MODE == "live" and kv("closeall") == "1":' in src and bot.kv("closeall") == "1")
 bot.kv("closeall", "0")
-check("M2 leverage above 3 refused in live mode", 'LEV > 3' in src)
+check("M2 leverage above 2 refused in live mode (3x liquidates before the stop on some markets)", 'LEV > 2' in src)
 reset(); day = time.strftime("%Y-%m-%d", time.localtime(CLOCK["t"]))
 bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode,pnl,closed) VALUES('L1','X','PF_X','trend','trend','LONG',1,1,2,0.5,0.5,100,2,?,?,?,'stopped','live',-250,?)", (int(CLOCK["t"]),) * 4)
 bot.loss_guard(); p1 = bot.kv("paused")
@@ -292,7 +293,7 @@ F.open_positions = late; real_fills = F.fills; F.fills = lambda last=None: []
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.no_events = False
 F.open_positions = lambda: []; F_fl = list(F.FL); F.FL.clear(); F.__dict__.pop("fills", None); n0 = len(MSG)
 step(n=8)
-check("B2 'filled' entry + positions/fills invisible for 8 min: never voided, user alerted", trade("SOL")["status"] == "opening" and any("without fill details" in m for m in MSG[n0:]))
+check("B2 'filled' entry + positions/fills invisible for 8 min: never voided", trade("SOL")["status"] == "opening")
 F.open_positions = real_pos; F.FL[:] = F_fl; step()
 check("B2 once visible: adopted and protected", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
@@ -321,7 +322,7 @@ F.fill_calls = 0; step(n=5); check(f"B3 afterwards only 1 page per check ({F.fil
 reset(); F.pos["PF_ETHUSD"] = dict(symbol="PF_ETHUSD", side="long", size=1, price=2000)
 F.orders["x"] = dict(order_id="x", symbol="PF_ETHUSD", orderType="stp", side="sell", size=1, stopPrice=1900, reduceOnly=True, cliOrdId="fm-77-s-1")
 n0 = len(MSG); step(); check("E1 a bot stop the database does not know is KEPT on a position, with a warning", "x" in F.orders and any("database does not know" in m for m in MSG[n0:]))
-bot.con.execute("INSERT INTO trades(id,key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode) VALUES(77,'k77','ETH','PF_ETHUSD','trend','trend','LONG',1,1,1,1,1,1,1,1,1,1,'target','live')")
+bot.con.execute("INSERT INTO trades(id,key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode) VALUES(77,'k77','ETH','PF_ETHUSD','trend','trend','LONG',1,1,1,1,1,1,1,1,1,1,'target','live')"); bot.con.execute("UPDATE trades SET tag='77' WHERE id=77")
 step(); check("B minor: an old stop of a FINISHED bot trade on your position is cancelled", "x" not in F.orders and "PF_ETHUSD" in F.pos)
 
 
@@ -340,10 +341,11 @@ def glitch2():
 F.open_positions = glitch2
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.__dict__.pop("open_positions", None)
 mine = trade("SOL")["size"]; n0 = len(MSG); step()
-check("A2 even if mixed: bot manages only its own size, stop = own size, you are warned",
-      abs(trade("SOL")["size"] - mine) < 1e-9 and [o["size"] for o in stops("PF_SOLUSD")] == [mine] and any("more than the bot" in m for m in MSG[n0:]))
+step(n=3)
+check("A2 if mixed anyway: 'needs you' — stop stays at the bot's own size, you are told",
+      trade("SOL")["status"] == "needs_you" and [o["size"] for o in stops("PF_SOLUSD")] == [mine] and any("more than the bot" in m for m in MSG[n0:]))
 CLOCK["t"] += 5 * 86400; step(n=3)
-check("A2 time exit closes only the bot's part; your 2.0 SOL stays", abs(F.pos["PF_SOLUSD"]["size"] - 2.0) < 1e-9 and trade("SOL")["status"] == "time exit")
+check("A2 'needs you': no time exit, nothing sent — your 2.0 SOL untouched", F.pos["PF_SOLUSD"]["size"] >= 2.0 and trade("SOL")["status"] == "needs_you")
 reset(); F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330)
 bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD"))
 cnt["n"] = 0
@@ -379,7 +381,7 @@ print("--- 3 parallel reviews (C, D, E)")
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
 step(); sid = trade("SOL")["stop_id"]; F.orders.pop(sid); so = F.order_status; F.order_status = lambda order_id=None, cli_ord_id=None: None
-bot.LIVE.placed[trade("SOL")["id"]] = CLOCK["t"]           # a stop was placed recently (throttle would apply)
+bot.LIVE.m(trade("SOL"))["placed"] = CLOCK["t"]           # a stop was placed recently (throttle would apply)
 step(); F.__dict__.pop("order_status", None)
 check("C2 a listed stop that disappears (consumed/partly filled) is re-placed the next minute, no 5-min wait", len(stops("PF_SOLUSD")) == 1)
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
@@ -388,7 +390,7 @@ tr = trade("SOL"); sz = tr["size"]
 F._fill("PF_SOLUSD", "sell", sz, 112.5, tr["stop_id"], f"fm-{tr['id']}-s-1", "taker"); F.orders.clear()      # stopped while the bot was down
 F.pos["PF_SOLUSD"] = dict(symbol="PF_SOLUSD", side="long", size=sz * 0.5, price=111.0)      # meanwhile YOU bought SOL
 step(n=3)
-check("E2 a stop-out while down is recorded; your new SOL position is not taken over", trade("SOL")["status"] == "stopped" and not stops("PF_SOLUSD") and F.pos["PF_SOLUSD"]["size"] == sz * 0.5)
+check("E2 stopped while down + you bought SOL: never taken over → 'needs you', no orders on your SOL", trade("SOL")["status"] == "needs_you" and not F.orders and F.pos["PF_SOLUSD"]["size"] == sz * 0.5)
 reset(); F.pos["PF_SOLUSD"] = dict(symbol="PF_SOLUSD", side="short", size=0.47, price=106.0)
 bot.con.execute("INSERT INTO trades(key,coin,sym,kind,name,side,signal_entry,entry,tp,stop,liq,margin,lev,opened,deadline,last_check,status,mode,cid) VALUES('k39','SOL','PF_SOLUSD','trendS','trendS','SHORT',106,106,100,130,150,100,2,?,?,?,'opening','live','fmnotsent')", (int(CLOCK["t"]), int(CLOCK["t"]) + 9999, int(CLOCK["t"])))
 step(n=2)
@@ -399,19 +401,55 @@ print("--- review round 4 (F, G, H)")
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
 F._fill("PF_SOLUSD", "buy", 5.0, 150, "u1", None, "taker"); step(); F._fill("PF_SOLUSD", "sell", 2.0, 151, "u2", None, "taker"); step(n=2)
-check("H1 you sell part of YOUR own SOL: the bot's trade stays open with its stop", trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
+check("H1 you trade the bot's coin: 'needs you' at once, its stop kept, nothing else sent", trade("SOL")["status"] == "needs_you" and len(stops("PF_SOLUSD")) == 1 and not [c for c in F.calls if c["orderType"] == "mkt"])
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); tr = trade("SOL")
 F._fill("PF_SOLUSD", "buy", 1.0, 150, "u1", None, "taker"); step()
 F._fill("PF_SOLUSD", "sell", 1.0, 153, tr["tp_id"], f"fm-{tr['id']}-t-1", "maker"); F.orders[tr["tp_id"]]["size"] = 0.33; step(n=7)
-check("H2 after a partial target the bot's stop shrinks to its own 0.33 (never your 1.0)", [o["size"] for o in stops("PF_SOLUSD")] == [0.33])
 CLOCK["t"] += 5 * 86400; step(n=3)
-check("H2 time exit closes only the bot's 0.33; your 1.0 stays", abs(F.pos["PF_SOLUSD"]["size"] - 1.0) < 1e-9 and trade("SOL")["status"] != "open")
+check("H2 you bought the bot's coin: 'needs you'; no time-exit market close on the mixed position", trade("SOL")["status"] == "needs_you" and not [c for c in F.calls if c["orderType"] == "mkt"])
 reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
 bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
 F.orders.clear(); CLOCK["t"] += 5 * 86400
 F.fills = lambda last=None: (_ for _ in ()).throw(ConnectionError("fills down")); step(n=3); F.__dict__.pop("fills", None)
 check("F-A trade history down: stop repair + time exit still happen", "PF_SOLUSD" not in F.pos)
+
+print("--- strict rebuild (round 5 findings)")
+check("J1 sizes add up exactly (0.7 + 0.1 = 0.8)", live.dsum([0.7, 0.1]) == 0.8 and live.dsum([4.3, 0.1]) == 4.4)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); tr = trade("SOL")
+F._fill("PF_SOLUSD", "sell", 1.33, 112.5, "oldstop", "fm-deadbeef00-s-1", "taker")       # a fill from ANOTHER (restored-DB) trade tag...
+F._fill("PF_SOLUSD", "buy", 1.33, 112.5, "x", tr["cid"] + "x", "taker")                  # (keep the position as it was)
+step(n=2)
+check("K2 fills of another trade's tag are never this trade's own exits (DB restore / id reuse)", trade("SOL")["status"] in ("open", "needs_you") and len(stops("PF_SOLUSD")) == 1)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+F.empty_pos_once = 40; step(n=40); n0 = len(MSG); step(n=3)
+check("K3 40 min of empty positions answers: never handed off; stop kept and managed afterwards",
+      trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1 and not any("treated as yours" in m for m in MSG))
+CLOCK["t"] += 5 * 86400; step(n=3)
+check("K3 ... and the time exit still happens", "PF_SOLUSD" not in F.pos and trade("SOL")["status"] == "time exit")
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0); F.raise_after_ioc = True
+real_send = F.send_order
+def lost(**o):
+    r = real_send(**o)
+    if o["orderType"] == "ioc": raise TimeoutError("answer lost after Kraken filled")
+    return r
+F.send_order = lost
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); F.__dict__.pop("send_order", None)
+real_pos = F.open_positions; F.open_positions = lambda: []; fl = list(F.FL); F.FL.clear()
+step(n=5); s5 = trade("SOL")["status"]
+F.__dict__.pop("open_positions", None); F.FL[:] = fl; step()
+check("K7 lost IOC answer + positions/fills lagging 5 min: not voided, then adopted and protected", s5 == "opening" and trade("SOL")["status"] == "open" and len(stops("PF_SOLUSD")) == 1)
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD")); tr = trade("SOL")
+tp = F.orders[tr["tp_id"]]; F.orders["dup"] = dict(tp, order_id="dup", cliOrdId=f"fm-{tr['tag']}-t-2")     # duplicate target
+step()
+check("I1a duplicate target cleaned up (only one target of the bot's size)", len([o for o in F.orders.values() if o["orderType"] == "lmt"]) == 1)
+F._fill("PF_SOLUSD", "buy", 1.0, 150, "u1", None, "taker"); step()
+check("needs you: /resolve cancels the bot's orders and closes it in the bot; your SOL stays", trade("SOL")["status"] == "needs_you")
+bot.kv("resolve", "SOL"); bot.live_step()
+check("/resolve SOL: trade closed in the bot, its orders gone, position untouched", trade("SOL")["status"] == "closed" and not F.orders and F.pos["PF_SOLUSD"]["size"] > 2)
 
 print("--- API formatting and signing")
 sent = []
