@@ -210,9 +210,15 @@ def manage_exits(T):
 
 
 # ---------------------------------------------------------------- entries
+NONCRYPTO = {"Commodities", "xStocks", "Equities", "Forex", "Pre-IPO", "Indices"}
+_ex = os.getenv("EXCLUDE_MARKETS", "").strip()
+EXCLUDE = NONCRYPTO if _ex.lower() == "noncrypto" else {x.strip() for x in _ex.split(",") if x.strip()}   # Kraken categories
+
+
 def candidates(scan):
     out = []
     for r in scan.get("results", []):
+        if r.get("cat") in EXCLUDE: continue            # markets you chose not to trade (e.g. EXCLUDE_MARKETS=noncrypto)
         for z in r.get("setups") or []:
             if z.get("state") != "enter" or not z.get("entry") or z.get("kind") not in COMBO: continue
             out.append(((COMBO.index(z["kind"]), r.get("spread") if r.get("spread") is not None else 1.0, -(r.get("vol") or 0)), r, z))
@@ -504,6 +510,7 @@ def main():
            f"daily loss pause at −{DAILY_STOP:,.0f} USD\n{balance_text()}\nSend /help for commands, /closeall yes to close everything.")
     else:
         tg(f"🤖 Bot started ({MODE} mode). Account {equity():,.2f} € · {MARGIN:.0f} € x{LEV:g} per trade · max {SLOTS} open\n{balance_text()}\nSend /help for commands.")
+    if EXCLUDE: tg("🚫 Not trading these Kraken market types: " + ", ".join(sorted(EXCLUDE)))
     other = "paper" if MODE == "live" else "live"
     with LOCK: n_other = con.execute("SELECT COUNT(*) FROM trades WHERE status IN ('open','opening') AND mode=?", (other,)).fetchone()[0]
     if n_other and other == "live":

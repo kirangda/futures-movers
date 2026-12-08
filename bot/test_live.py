@@ -469,6 +469,12 @@ reset(); F.pos["PF_ETHUSD"] = dict(symbol="PF_ETHUSD", side="long", size=1, pric
 bot.LIVE.noted = None; step()                                  # simulated restart: memory lost, kv kept
 check("M1 'position the bot did not open' note sent once, not again after a restart", sum("did not open" in m for m in MSG[n0:]) == 1)
 
+bot.EXCLUDE = {"Commodities"}
+sc = dict(results=[dict(base="XAU", sym="PF_XAUUSD", cat="Commodities", setups=[dict(kind="fibS4", state="enter", entry=1)]),
+                   dict(base="SOL", sym="PF_SOLUSD", cat="Layer 1", setups=[dict(kind="fibS4", state="enter", entry=1)])])
+check("EXCLUDE_MARKETS: commodities are never candidates, crypto still is", [r["base"] for _, r, z in bot.candidates(sc)] == ["SOL"])
+bot.EXCLUDE = set()
+
 print("--- API formatting and signing")
 sent = []
 class R:
