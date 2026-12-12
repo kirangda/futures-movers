@@ -224,7 +224,7 @@ def near_low(v):
     return float(v.c.iloc[-1]) / float(v.l.tail(20).min()) - 1
 
 
-DOUBLE_BOTTOM = (os.getenv("SKIP_SHORT_DOUBLE_BOTTOM") or "1").strip().lower() in ("1", "true", "yes", "on")   # 3-year test: max drop 30% -> 17%, 3-yr total higher
+DOUBLE_BOTTOM = (os.getenv("SKIP_SHORT_DOUBLE_BOTTOM") or "0").strip().lower() in ("1", "true", "yes", "on")   # OFF: independent review found it was fitted to 2024 (no edge in 2026)
 
 
 def closed_4h(sym):
