@@ -215,6 +215,20 @@ _ex = os.getenv("EXCLUDE_MARKETS", "").strip()
 EXCLUDE = NONCRYPTO if _ex.lower() == "noncrypto" else {x.strip() for x in _ex.split(",") if x.strip()}   # Kraken categories
 
 
+NEAR_LOW = float(os.getenv("SKIP_SHORT_NEAR_LOW", "0.03"))   # 3-year test: skipping shorts within 3% of the 20-candle low helped train AND test
+
+
+def near_low(sym):
+    """How far the last closed 4h close is above the lowest low of the last 20 closed 4h candles (None if unknown)."""
+    try:
+        v = scanner3.candles("kraken", sym, "4h")
+        v = v[v.t + 14400 <= time.time()]
+        if len(v) < 20: return None
+        return float(v.c.iloc[-1]) / float(v.l.tail(20).min()) - 1
+    except Exception as e:
+        log("near-low check failed", sym, safe(e)); return None
+
+
 def candidates(scan):
     out = []
     for r in scan.get("results", []):
@@ -266,6 +280,10 @@ def _try_entry(r, z, T):
         if con.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone(): return
         if con.execute("SELECT 1 FROM trades WHERE key=? AND status!='void'", (key,)).fetchone(): return   # already handled / being confirmed
     if z.get("warn"): skip(key, "⚠ " + "; ".join(z["warn"]), r, z, notify=False); return
+    if z.get("side") == "SHORT" and NEAR_LOW > 0:
+        dist = near_low(r["sym"])
+        if dist is not None and dist < NEAR_LOW:
+            skip(key, f"price only {dist * 100:.1f}% above its lowest point of the last 20 4h candles (shorting at the bottom; tested filter)", r, z); return
     if kv("paused") == "1": skip(key, "bot is paused (/resume to restart)", r, z); return
     op = open_trades()
     with LOCK: rows = {r_[0] for r_ in con.execute("SELECT key FROM trades WHERE status IN ('open','opening','needs_you')")}
@@ -511,6 +529,7 @@ def main():
     else:
         tg(f"🤖 Bot started ({MODE} mode). Account {equity():,.2f} € · {MARGIN:.0f} € x{LEV:g} per trade · max {SLOTS} open\n{balance_text()}\nSend /help for commands.")
     if EXCLUDE: tg("🚫 Not trading these Kraken market types: " + ", ".join(sorted(EXCLUDE)))
+    if NEAR_LOW > 0: tg(f"🧭 Filter on: no short when the price is within {NEAR_LOW * 100:g}% of its 20-candle (4h) low.")
     other = "paper" if MODE == "live" else "live"
     with LOCK: n_other = con.execute("SELECT COUNT(*) FROM trades WHERE status IN ('open','opening') AND mode=?", (other,)).fetchone()[0]
     if n_other and other == "live":

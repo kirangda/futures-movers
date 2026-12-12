@@ -76,7 +76,8 @@ class Fake:
             if hit:
                 del s.orders[oid]
                 s._fill(sym, o["side"], min(o["size"], p["size"]), float(o["limitPrice"]) if o["orderType"] == "lmt" else last, oid, o.get("cliOrdId"), "maker" if o["orderType"] == "lmt" else "taker")
-import bot, live
+import bot, scanner3, live
+bot.NEAR_LOW = 0          # filter tested separately below; the fake exchange has no candle history
 F = Fake(); bot.LIVE.p = F
 MSG = []; bot.tg = lambda m: MSG.append(m); bot.LIVE.tg = bot.tg
 bot.time.time = lambda: CLOCK["t"]; live.time.time = lambda: CLOCK["t"]
@@ -474,6 +475,16 @@ sc = dict(results=[dict(base="XAU", sym="PF_XAUUSD", cat="Commodities", setups=[
                    dict(base="SOL", sym="PF_SOLUSD", cat="Layer 1", setups=[dict(kind="fibS4", state="enter", entry=1)])])
 check("EXCLUDE_MARKETS: commodities are never candidates, crypto still is", [r["base"] for _, r, z in bot.candidates(sc)] == ["SOL"])
 bot.EXCLUDE = set()
+
+import pandas as _pd
+_real_c = scanner3.candles if hasattr(scanner3, "candles") else None
+def _fake_candles(src, sym, tf):
+    n = 30; base = 100.0
+    lows = [base] * n; closes = [base * (1.015 if sym == "PF_NEARUSD" else 1.10)] * n
+    return _pd.DataFrame(dict(t=[time.time() - 14400 * (n - i + 1) for i in range(n)], o=closes, h=closes, l=lows, c=closes, v=[1] * n))
+scanner3.candles = _fake_candles
+check("near-low: 1.5% above the 20-candle low is flagged, 10% is not", abs(bot.near_low("PF_NEARUSD") - 0.015) < 1e-9 and bot.near_low("PF_FARUSD") > 0.03)
+if _real_c: scanner3.candles = _real_c
 
 print("--- API formatting and signing")
 sent = []
