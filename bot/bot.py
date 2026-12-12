@@ -215,40 +215,44 @@ _ex = os.getenv("EXCLUDE_MARKETS", "").strip()
 EXCLUDE = NONCRYPTO if _ex.lower() == "noncrypto" else {x.strip() for x in _ex.split(",") if x.strip()}   # Kraken categories
 
 
-NEAR_LOW = float(os.getenv("SKIP_SHORT_NEAR_LOW", "0.03"))   # 3-year test: skipping shorts within 3% of the 20-candle low helped train AND test
+NEAR_LOW = float(os.getenv("SKIP_SHORT_NEAR_LOW") or "0.03")   # 3-year test: skipping shorts within 3% of the 20-candle low helped train AND test
 
 
-def near_low(sym):
-    """How far the last closed 4h close is above the lowest low of the last 20 closed 4h candles (None if unknown)."""
-    try:
-        v = closed_4h(sym)
-        if len(v) < 20: return None
-        return float(v.c.iloc[-1]) / float(v.l.tail(20).min()) - 1
-    except Exception as e:
-        log("near-low check failed", sym, safe(e)); return None
+def near_low(v):
+    """How far the last closed 4h close is above the lowest low of the last 20 closed 4h candles (None if too few)."""
+    if v is None or len(v) < 20: return None
+    return float(v.c.iloc[-1]) / float(v.l.tail(20).min()) - 1
 
 
-DOUBLE_BOTTOM = os.getenv("SKIP_SHORT_DOUBLE_BOTTOM", "1") == "1"   # 3-year test: max drop 30% -> 17%, 3-yr total higher
+DOUBLE_BOTTOM = (os.getenv("SKIP_SHORT_DOUBLE_BOTTOM") or "1").strip().lower() in ("1", "true", "yes", "on")   # 3-year test: max drop 30% -> 17%, 3-yr total higher
 
 
 def closed_4h(sym):
-    v = scanner3.candles("kraken", sym, "4h")
-    return v[v.t + 14400 <= time.time()]
+    """Closed 4h candles for sym: from the scan's cache (refreshed every minute, no extra network call); one fetch
+    only if the cache has nothing. None if no data."""
+    with scanner3.CLOCK: v = scanner3.CACHE.get(("kraken", sym, "4h"))
+    if v is None:
+        try: scanner3.candles("kraken", sym, "4h")
+        except Exception as e: log("candles fetch failed", sym, safe(e)); return None
+        with scanner3.CLOCK: v = scanner3.CACHE.get(("kraken", sym, "4h"))
+        if v is None: return None
+    return v[v.t + 14400 <= time.time()].reset_index(drop=True)
 
 
-def double_bottom(sym, N=30, tol=0.015, gap=5, bounce=0.03):
+def double_bottom(v, N=30, tol=0.015, gap=5, bounce=0.03):
     """True if the last N closed 4h candles show two lows within `tol` of each other, at least `gap` candles apart,
-    with a rise of at least `bounce` between them (a double bottom: buyers defend that level). None if unknown."""
+    with a rise of at least `bounce` between them (a double bottom: buyers defend that level). Exactly the definition
+    used in the 3-year backtest. None if too few candles."""
     try:
-        v = closed_4h(sym).tail(N)
-        if len(v) < N: return None
+        if v is None or len(v) < N: return None
+        v = v.tail(N)
         L = v.l.values; H = v.h.values; idx = list(range(N))
         a = int(L.argmin()); far = [i for i in idx if abs(i - a) >= gap]
         if not far: return False
         b = min(far, key=lambda i: L[i]); x, y = sorted((a, b))
         return bool(L[b] <= L[a] * (1 + tol) and H[x:y + 1].max() >= max(L[a], L[b]) * (1 + bounce))
     except Exception as e:
-        log("double-bottom check failed", sym, safe(e)); return None
+        log("double-bottom check failed", safe(e)); return None
 
 
 def candidates(scan):
@@ -302,12 +306,6 @@ def _try_entry(r, z, T):
         if con.execute("SELECT 1 FROM seen WHERE key=?", (key,)).fetchone(): return
         if con.execute("SELECT 1 FROM trades WHERE key=? AND status!='void'", (key,)).fetchone(): return   # already handled / being confirmed
     if z.get("warn"): skip(key, "⚠ " + "; ".join(z["warn"]), r, z, notify=False); return
-    if z.get("side") == "SHORT" and NEAR_LOW > 0:
-        dist = near_low(r["sym"])
-        if dist is not None and dist < NEAR_LOW:
-            skip(key, f"price only {dist * 100:.1f}% above its lowest point of the last 20 4h candles (shorting at the bottom; tested filter)", r, z); return
-    if z.get("side") == "SHORT" and DOUBLE_BOTTOM and double_bottom(r["sym"]):
-        skip(key, "double bottom on the 4h chart (last 5 days): buyers are defending that level (tested filter)", r, z); return
     if kv("paused") == "1": skip(key, "bot is paused (/resume to restart)", r, z); return
     op = open_trades()
     with LOCK: rows = {r_[0] for r_ in con.execute("SELECT key FROM trades WHERE status IN ('open','opening','needs_you')")}
@@ -318,6 +316,15 @@ def _try_entry(r, z, T):
     lim = LIMITS.get(z["kind"])
     if lim is not None and sum(o["kind"] == z["kind"] for o in op_all) >= lim: skip(key, f"max {lim} × {z['name']} open", r, z); return
     if MODE == "paper" and equity() - MARGIN * len(op_all) < MARGIN: skip(key, "not enough free money for another trade", r, z); return
+    if z.get("side") == "SHORT" and (NEAR_LOW > 0 or DOUBLE_BOTTOM):     # tested short filters (3-year Kraken backtest)
+        v = closed_4h(r["sym"])
+        if v is None or len(v) < 30:                                     # never trade unfiltered: wait, re-check next minute
+            PENDING[key] = (z["kind"], r["base"]); soft(key, "4h chart data not available yet for the short filters", r, z); return
+        dist = near_low(v)
+        if NEAR_LOW > 0 and dist < NEAR_LOW:
+            skip(key, f"last 4h close only {dist * 100:.1f}% above the lowest point of the last 20 4h candles (shorting at the bottom; tested filter)", r, z); return
+        if DOUBLE_BOTTOM and double_bottom(v):
+            skip(key, "double bottom on the 4h chart (last 5 days): buyers are defending that level (tested filter)", r, z); return
     side = z.get("side", "LONG"); d = 1 if side == "LONG" else -1
     tk = T.get(r["sym"]) or {}
     fill = float((tk.get("ask") if d == 1 else tk.get("bid")) or 0)

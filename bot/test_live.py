@@ -477,24 +477,31 @@ check("EXCLUDE_MARKETS: commodities are never candidates, crypto still is", [r["
 bot.EXCLUDE = set()
 
 import pandas as _pd
-_real_c = scanner3.candles if hasattr(scanner3, "candles") else None
-def _fake_candles(src, sym, tf):
-    n = 30; base = 100.0
-    lows = [base] * n; closes = [base * (1.015 if sym == "PF_NEARUSD" else 1.10)] * n
-    return _pd.DataFrame(dict(t=[time.time() - 14400 * (n - i + 1) for i in range(n)], o=closes, h=closes, l=lows, c=closes, v=[1] * n))
-scanner3.candles = _fake_candles
-check("near-low: 1.5% above the 20-candle low is flagged, 10% is not", abs(bot.near_low("PF_NEARUSD") - 0.015) < 1e-9 and bot.near_low("PF_FARUSD") > 0.03)
-if _real_c: scanner3.candles = _real_c
-
-def _db_candles(lows):
-    n=len(lows); return _pd.DataFrame(dict(t=[time.time()-14400*(n-i+1) for i in range(n)], o=[110]*n, h=[110]*n, l=lows, c=[105]*n, v=[1]*n))
-scanner3.candles = lambda src, sym, tf: _db_candles([110]*5 + [100] + [110]*12 + [100.5] + [110]*11)     # two lows 100 / 100.5, 12 apart
-a1 = bot.double_bottom("X")
-scanner3.candles = lambda src, sym, tf: _db_candles([110 - i for i in range(30)])                         # steady fall, no double bottom
-a2 = bot.double_bottom("X")
-check("double bottom detected on two equal lows with a bounce between; not on a steady fall", a1 is True and a2 is False)
-if _real_c: scanner3.candles = _real_c
-
+def _cdf(lows, highs=None, closes=None, n=None):
+    n=len(lows); highs=highs or [max(x*1.1,0) for x in lows]; closes=closes or lows
+    return _pd.DataFrame(dict(t=[time.time()-14400*(n-i+1) for i in range(n)], o=closes, h=highs, l=lows, c=closes, v=[1]*n))
+check("near-low: 1.5% above the 20-candle low is flagged, 10% is not, window is exactly 20",
+      abs(bot.near_low(_cdf([100]*30, closes=[101.5]*30)) - 0.015) < 1e-9 and bot.near_low(_cdf([100]*30, closes=[110]*30)) > 0.03
+      and abs(bot.near_low(_cdf([90] + [100]*29, closes=[101.5]*30)) - 0.015) < 1e-9)
+lows=[110]*5+[100]+[110]*12+[100.5]+[110]*11
+check("double bottom detected (two lows 100/100.5, 12 apart, rally between); steady fall is not; flat lows without rally are not",
+      bot.double_bottom(_cdf(lows, highs=[115]*30)) is True and bot.double_bottom(_cdf([110-i for i in range(30)], highs=[111-i for i in range(30)])) is False
+      and bot.double_bottom(_cdf([100]*30, highs=[101]*30)) is False)
+# full entry path: a SHORT on a double bottom is skipped (permanently), a LONG is never filtered, missing data -> wait
+bot.NEAR_LOW, bot.DOUBLE_BOTTOM = 0.03, True
+reset(); F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330)
+scanner3.CACHE[("kraken","PF_WIFUSD","4h")] = _cdf(lows, highs=[115]*30, closes=[110]*30)
+bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD"))
+check("entry path: SHORT on a double bottom is skipped with the right message, nothing sent", trade("WIF") is None and not F.calls and any("double bottom" in m for m in MSG[-2:]))
+reset(); F.px["PF_SOLUSD"] = dict(bid=150.00, ask=150.05, last=150.0)
+scanner3.CACHE[("kraken","PF_SOLUSD","4h")] = _cdf([100]*30, closes=[100.5]*30)
+bot.open_entries(sig("SOL", "PF_SOLUSD", "trend", "LONG", 150.0, 153.0, 112.5, next(A)), T("PF_SOLUSD"))
+check("entry path: LONG is never filtered (opened even right at the low)", trade("SOL")["status"] == "open")
+reset(); F.px["PF_WIFUSD"] = dict(bid=0.1330, ask=0.1331, last=0.1330); scanner3.CACHE.pop(("kraken","PF_WIFUSD","4h"), None)
+_rc = scanner3.candles; scanner3.candles = lambda *a: (_ for _ in ()).throw(ConnectionError("down"))
+bot.open_entries(sig("WIF", "PF_WIFUSD", "fibS4", "SHORT", 0.1326, 0.127296, 0.14229, next(A)), T("PF_WIFUSD")); scanner3.candles = _rc
+check("entry path: no chart data -> SHORT waits (not traded unfiltered, not skipped for good)", trade("WIF") is None and not F.calls and any("not available yet" in m for m in MSG[-2:]))
+bot.NEAR_LOW, bot.DOUBLE_BOTTOM = 0, False
 print("--- API formatting and signing")
 sent = []
 class R:
