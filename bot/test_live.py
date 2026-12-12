@@ -77,7 +77,7 @@ class Fake:
                 del s.orders[oid]
                 s._fill(sym, o["side"], min(o["size"], p["size"]), float(o["limitPrice"]) if o["orderType"] == "lmt" else last, oid, o.get("cliOrdId"), "maker" if o["orderType"] == "lmt" else "taker")
 import bot, scanner3, live
-bot.NEAR_LOW = 0          # filter tested separately below; the fake exchange has no candle history
+bot.NEAR_LOW = 0; bot.DOUBLE_BOTTOM = False   # filter tested separately below; the fake exchange has no candle history
 F = Fake(); bot.LIVE.p = F
 MSG = []; bot.tg = lambda m: MSG.append(m); bot.LIVE.tg = bot.tg
 bot.time.time = lambda: CLOCK["t"]; live.time.time = lambda: CLOCK["t"]
@@ -484,6 +484,15 @@ def _fake_candles(src, sym, tf):
     return _pd.DataFrame(dict(t=[time.time() - 14400 * (n - i + 1) for i in range(n)], o=closes, h=closes, l=lows, c=closes, v=[1] * n))
 scanner3.candles = _fake_candles
 check("near-low: 1.5% above the 20-candle low is flagged, 10% is not", abs(bot.near_low("PF_NEARUSD") - 0.015) < 1e-9 and bot.near_low("PF_FARUSD") > 0.03)
+if _real_c: scanner3.candles = _real_c
+
+def _db_candles(lows):
+    n=len(lows); return _pd.DataFrame(dict(t=[time.time()-14400*(n-i+1) for i in range(n)], o=[110]*n, h=[110]*n, l=lows, c=[105]*n, v=[1]*n))
+scanner3.candles = lambda src, sym, tf: _db_candles([110]*5 + [100] + [110]*12 + [100.5] + [110]*11)     # two lows 100 / 100.5, 12 apart
+a1 = bot.double_bottom("X")
+scanner3.candles = lambda src, sym, tf: _db_candles([110 - i for i in range(30)])                         # steady fall, no double bottom
+a2 = bot.double_bottom("X")
+check("double bottom detected on two equal lows with a bounce between; not on a steady fall", a1 is True and a2 is False)
 if _real_c: scanner3.candles = _real_c
 
 print("--- API formatting and signing")

@@ -221,12 +221,34 @@ NEAR_LOW = float(os.getenv("SKIP_SHORT_NEAR_LOW", "0.03"))   # 3-year test: skip
 def near_low(sym):
     """How far the last closed 4h close is above the lowest low of the last 20 closed 4h candles (None if unknown)."""
     try:
-        v = scanner3.candles("kraken", sym, "4h")
-        v = v[v.t + 14400 <= time.time()]
+        v = closed_4h(sym)
         if len(v) < 20: return None
         return float(v.c.iloc[-1]) / float(v.l.tail(20).min()) - 1
     except Exception as e:
         log("near-low check failed", sym, safe(e)); return None
+
+
+DOUBLE_BOTTOM = os.getenv("SKIP_SHORT_DOUBLE_BOTTOM", "1") == "1"   # 3-year test: max drop 30% -> 17%, 3-yr total higher
+
+
+def closed_4h(sym):
+    v = scanner3.candles("kraken", sym, "4h")
+    return v[v.t + 14400 <= time.time()]
+
+
+def double_bottom(sym, N=30, tol=0.015, gap=5, bounce=0.03):
+    """True if the last N closed 4h candles show two lows within `tol` of each other, at least `gap` candles apart,
+    with a rise of at least `bounce` between them (a double bottom: buyers defend that level). None if unknown."""
+    try:
+        v = closed_4h(sym).tail(N)
+        if len(v) < N: return None
+        L = v.l.values; H = v.h.values; idx = list(range(N))
+        a = int(L.argmin()); far = [i for i in idx if abs(i - a) >= gap]
+        if not far: return False
+        b = min(far, key=lambda i: L[i]); x, y = sorted((a, b))
+        return bool(L[b] <= L[a] * (1 + tol) and H[x:y + 1].max() >= max(L[a], L[b]) * (1 + bounce))
+    except Exception as e:
+        log("double-bottom check failed", sym, safe(e)); return None
 
 
 def candidates(scan):
@@ -284,6 +306,8 @@ def _try_entry(r, z, T):
         dist = near_low(r["sym"])
         if dist is not None and dist < NEAR_LOW:
             skip(key, f"price only {dist * 100:.1f}% above its lowest point of the last 20 4h candles (shorting at the bottom; tested filter)", r, z); return
+    if z.get("side") == "SHORT" and DOUBLE_BOTTOM and double_bottom(r["sym"]):
+        skip(key, "double bottom on the 4h chart (last 5 days): buyers are defending that level (tested filter)", r, z); return
     if kv("paused") == "1": skip(key, "bot is paused (/resume to restart)", r, z); return
     op = open_trades()
     with LOCK: rows = {r_[0] for r_ in con.execute("SELECT key FROM trades WHERE status IN ('open','opening','needs_you')")}
@@ -530,6 +554,7 @@ def main():
         tg(f"🤖 Bot started ({MODE} mode). Account {equity():,.2f} € · {MARGIN:.0f} € x{LEV:g} per trade · max {SLOTS} open\n{balance_text()}\nSend /help for commands.")
     if EXCLUDE: tg("🚫 Not trading these Kraken market types: " + ", ".join(sorted(EXCLUDE)))
     if NEAR_LOW > 0: tg(f"🧭 Filter on: no short when the price is within {NEAR_LOW * 100:g}% of its 20-candle (4h) low.")
+    if DOUBLE_BOTTOM: tg("🧭 Filter on: no short when the 4h chart shows a double bottom (last 30 candles).")
     other = "paper" if MODE == "live" else "live"
     with LOCK: n_other = con.execute("SELECT COUNT(*) FROM trades WHERE status IN ('open','opening') AND mode=?", (other,)).fetchone()[0]
     if n_other and other == "live":
